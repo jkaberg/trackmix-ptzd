@@ -76,6 +76,7 @@ dependencies = [
  "ptzd-motion",
  "ptzd-onvif",
  "ptzd-reolink",
+ "ptzd-stream",
 ]
 
 [[package]]
@@ -116,6 +117,15 @@ dependencies = [
  "log",
  "ptzd-core",
  "serde_json",
+]
+
+[[package]]
+name = "ptzd-stream"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "nix",
+ "ptzd-core",
 ]
 
 [[package]]

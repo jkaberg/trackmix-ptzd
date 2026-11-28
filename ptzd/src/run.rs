@@ -74,6 +74,13 @@ pub fn run(mut c: Conf, mock: bool) -> Result<(), String> {
     let state: Arc<dyn ReolinkState> = reolink.clone();
     let motion = Arc::new(Motion::new(dev, state, c.motion.clone()));
 
+    if c.stream.enabled() {
+        if mock {
+            log::warn!("stream: off in mock mode (no rings)");
+        } else {
+            ptzd_stream::spawn(c.stream.clone(), auth.clone()).map_err(|e| format!("stream: {e}"))?;
+        }
+    }
     let server = OnvifServer::bind(c.onvif.clone(), motion.clone(), auth).map_err(|e| format!("onvif bind: {e}"))?;
     log::info!("onvif listening on {}", std::net::SocketAddr::new(c.onvif.bind_addr, server.local_addr().port()));
     let handle = server.spawn().map_err(|e| format!("onvif spawn: {e}"))?;

@@ -10,6 +10,7 @@ use ptzd_core::Lens;
 use ptzd_motion::MotionConfig;
 use ptzd_onvif::OnvifConfig;
 use ptzd_reolink::{AuthConfig, ReolinkConfig};
+use ptzd_stream::StreamConfig;
 
 pub const DEFAULT_PATH: &str = "/mnt/para/ptzd/ptzd.conf";
 
@@ -38,6 +39,7 @@ pub struct Conf {
     pub api_default_lease: Duration,
     /// Reolink API transport timeout (M8).
     pub api_timeout: Duration,
+    pub stream: StreamConfig,
 }
 
 /// Directories ptzd must never take over (it chmods its runtime dir 0700).
@@ -143,6 +145,7 @@ fn build(mut kv: Kv) -> Result<Conf, String> {
         mock_device_home_delay: Some(Duration::from_millis(200)),
         api_default_lease: Duration::from_secs(ptzd_reolink::api::DEFAULT_LEASE_SECS),
         api_timeout: ptzd_reolink::http::DEFAULT_TIMEOUT,
+        stream: StreamConfig::default(),
     };
     if let Some(v) = kv.take::<String>("log_level")? {
         c.log_level = v.parse().map_err(|_| format!("bad log_level {v:?}"))?;
@@ -232,6 +235,37 @@ fn build(mut kv: Kv) -> Result<Conf, String> {
     }
     kv.secs("persist_debounce_secs", &mut m.persist_debounce)?;
 
+    let st = &mut c.stream;
+    kv.set("stream_port", &mut st.port)?;
+    kv.set("stream_bind", &mut st.bind)?;
+    kv.flag("stream_auth", &mut st.auth)?;
+    kv.set("stream_max_clients", &mut st.max_clients)?;
+    kv.set("stream_udp_chunk", &mut st.udp_chunk)?;
+    if let Some(us) = kv.take::<u64>("stream_poll_us")? {
+        if !(100..=20_000).contains(&us) {
+            return Err(format!("stream_poll_us must be 100..20000, got {us}"));
+        }
+        st.poll = Duration::from_micros(us);
+    }
+    if let Some(v) = kv.take::<String>("stream_shm_key")? {
+        let k = match v.strip_prefix("0x") {
+            Some(h) => i32::from_str_radix(h, 16).ok(),
+            None => v.parse().ok(),
+        };
+        st.shm_key = k.filter(|k| *k > 0 && *k <= 0x7fff_0000).ok_or_else(|| format!("stream_shm_key must be a positive key, got {v:?}"))?;
+    }
+    if let Some(v) = kv.take::<String>("stream_udp")? {
+        st.udp = v
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty() && *x != "off")
+            .map(|x| x.parse().map_err(|_| format!("stream_udp needs ip:port[,ip:port], got {x:?}")))
+            .collect::<Result<_, _>>()?;
+    }
+    if !(64..=65000).contains(&st.udp_chunk) {
+        return Err("stream_udp_chunk must be 64..65000".into());
+    }
+
     if let Some(v) = kv.take::<String>("mock_device_home_delay_secs")? {
         c.mock_device_home_delay = match v.as_str() {
             "off" | "none" => None,
@@ -312,5 +346,19 @@ mod tests {
         assert!(c.mock_device_home_delay.is_none());
         assert_eq!(parse("").ok().unwrap().motion.device_home_wait, Duration::from_secs(180));
         assert_eq!(parse("").ok().unwrap().onvif.max_connections_per_ip, 16);
+    }
+    #[test]
+    fn stream_keys() {
+        let c = parse("").ok().unwrap();
+        assert!(!c.stream.enabled());
+        let c = parse("stream_port = 8557\nstream_udp = 192.168.1.6:5600, 10.0.0.2:1\nstream_shm_key = 0x1f\nstream_poll_us = 500\nstream_auth = off\n").ok().unwrap();
+        assert!(c.stream.enabled() && !c.stream.auth);
+        assert_eq!(c.stream.port, 8557);
+        assert_eq!(c.stream.udp.len(), 2);
+        assert_eq!(c.stream.shm_key, 0x1f);
+        assert_eq!(c.stream.poll, Duration::from_micros(500));
+        for bad in ["stream_udp = nope", "stream_poll_us = 5", "stream_shm_key = -1", "stream_udp_chunk = 10"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 }

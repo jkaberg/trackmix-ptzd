@@ -5,6 +5,8 @@ TrackMix pan/tilt motors through `/dev/lens_zfi`. Status: `docs/design.md` §1.
 
 - `docs/design.md`: design, operation, on-camera tests T1 to T16, config keys,
   and what the finding ids in comments mean. "plan §N" in comments.
+- `docs/stream.md`: the detect stream tap, the encoder ring format and the
+  latency measurements behind it.
 - `../research/ptzd-hardware.md`: driver and firmware facts, tagged C or U, with
   addresses. "hw doc" in comments, hazards H1 to H11.
 
@@ -17,6 +19,7 @@ TrackMix pan/tilt motors through `/dev/lens_zfi`. Status: `docs/design.md` §1.
 | `crates/motion` | state machine, limits, presets, persistence |
 | `crates/onvif` | HTTP, SOAP, WS-UsernameToken, device/media/ptz services |
 | `crates/reolink` | localhost Reolink API, login passthrough, self-movers, cfg files |
+| `crates/stream` | read-only encoder ring tap, raw H.264 over HTTP/UDP (`docs/stream.md`) |
 | `src` | `ptzd` binary: config, run, control socket, log |
 | `runit` | service scripts, installed by the image as `/etc/ptzd/*` |
 | `tests` | end-to-end tests with the real ONVIF library |
@@ -52,7 +55,7 @@ example, built only if missing; rebuild after changes with
   is a named config value or constant marked `// UNPROVEN (Tn)` with the test
   that settles it. No guessed numbers.
 - std threads, no async. Edition 2021. `#![forbid(unsafe_code)]` everywhere except
-  the ioctl module in `crates/hw`.
+  the ioctl module in `crates/hw` and the read-only shm module in `crates/stream`.
 - Dependencies: only `quick-xml`, `sha1_smol`, `base64`, `nix`, `serde`,
   `serde_json`, `log`. Anything else must be justified; the stripped armv7 binary
   stays under 1.5 MB.
