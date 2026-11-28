@@ -360,6 +360,7 @@ impl Core {
                 let depression = -st * (cur[1] as f64 - c.tilt_level_step) / c.tilt_steps_per_deg;
                 let depression = depression.clamp(-90.0, 90.0);
                 let (pan, mut tilt) = aim(right, up, depression);
+                let aimed = tilt;
                 let dp = pan * c.pan_steps_per_deg * sp;
                 let tp = clamp_to(cur[0] as f64 + dp.round(), r[0]);
                 if (tp as f64 - (cur[0] as f64 + dp.round())).abs() >= 1.0 {
@@ -368,6 +369,9 @@ impl Core {
                     let done = (tp as f64 - cur[0] as f64) * sp / c.pan_steps_per_deg;
                     tilt = refit_tilt(tilt - depression, pan - done, depression);
                 }
+                log::debug!(
+                    "move rel: right {right:.2} up {up:.2} deg, head {depression:.1} deg down, aim pan {pan:.2} tilt {aimed:.2} deg, tilt used {tilt:.2} deg"
+                );
                 let dt = tilt * c.tilt_steps_per_deg * st;
                 [Some(tp), Some(clamp_to(cur[1] as f64 + dt.round(), r[1]))]
             }
@@ -390,6 +394,7 @@ impl Core {
                 [e(dir[0], r[0]), e(dir[1], r[1])]
             }
         };
+        log::debug!("move: from {cur:?} to {t:?}, limits {r:?}, speed {}", req.speed);
         let mut any = false;
         let mut dist = 0u32;
         for a in Axis::ALL {
@@ -454,6 +459,7 @@ impl Core {
                 if !self.own_moving() {
                     self.phase = Phase::Idle;
                     self.sample_pos();
+                    log::debug!("move: ended at {:?}", self.shared.lock().pos);
                     self.log_interrupted();
                     self.own_done(now);
                 } else {
