@@ -8,9 +8,11 @@ use crate::bcmedia::{self, Kind, VIDEO_HDR};
 pub const H_SIZE: usize = 0x58;
 pub const H_WRITE: usize = 0x5c;
 
-/// Access unit delimiter appended to every frame so ffmpeg's H.264 parser
-/// closes the frame at once instead of waiting for the next one.
+/// Access unit delimiter appended to every frame so ffmpeg's parser closes
+/// the frame at once instead of waiting for the next one. H.264: NAL type 9,
+/// primary_pic_type 7. H.265: NAL type 35, pic_type 2 (I, P, B).
 pub const AUD: [u8; 6] = [0, 0, 0, 1, 0x09, 0xf0];
+pub const AUD_HEVC: [u8; 7] = [0, 0, 0, 1, 0x46, 0x01, 0x50];
 
 /// The two shared segments, as seen by the reader.
 pub trait Mem {
@@ -31,9 +33,14 @@ fn copy_ring<M: Mem>(m: &M, size: usize, off: usize, out: &mut [u8]) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
+    /// I-frame (never set on audio).
     pub key: bool,
+    pub hevc: bool,
+    /// One ADTS AAC frame instead of video.
+    pub audio: bool,
+    /// Video: the record's timestamp. Audio: the last video frame's.
     pub ts_us: u64,
-    /// Annex-B payload followed by `AUD`.
+    /// Video: Annex-B payload followed by the codec's AUD. Audio: ADTS.
     pub data: Vec<u8>,
 }
 
@@ -71,6 +78,22 @@ impl Follower {
         }
         self.scanning = true;
         self.need_key = true;
+    }
+
+    /// Copies `len` bytes at ring offset `at` of the record at `off`; None
+    /// with a reject when the writer lapped the record during the copy
+    /// (`off` is then moved to the writer).
+    fn take<M: Mem>(&mut self, m: &M, size: usize, wp: usize, off: &mut usize, at: usize, out: &mut [u8]) -> Option<bool> {
+        // Bytes the writer still had to write before reaching `off`.
+        let room = (*off + size - wp) % size;
+        let copied = copy_ring(m, size, at, out);
+        let moved = (m.word(H_WRITE) as usize + size - wp) % size;
+        if copied && moved >= room {
+            self.reject("overrun");
+            *off = m.word(H_WRITE) as usize & !7;
+            return None;
+        }
+        Some(copied)
     }
 
     /// Takes every record finished since the last call. Video frames go to
@@ -137,7 +160,21 @@ impl Follower {
                 off = (off + 8) % size;
                 continue;
             }
-            if let Kind::Video { key, ts_us, payload_at, payload_len } = rec.kind {
+            if let Kind::Aac { payload_at, payload_len } = rec.kind {
+                if !self.need_key {
+                    let mut data = vec![0u8; payload_len];
+                    let at = (off + payload_at) % size;
+                    match self.take(m, size, wp, &mut off, at, &mut data) {
+                        None => continue,
+                        // Not ADTS: skip the record, the video is unaffected.
+                        Some(true) if bcmedia::starts_adts(&data) => {
+                            out.push(Frame { key: false, hevc: false, audio: true, ts_us: self.last_ts, data })
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+            if let Kind::Video { key, hevc, ts_us, payload_at, payload_len } = rec.kind {
                 // After a scan the first I-frame sets the clock anew.
                 if !self.ts_next(ts_us) && !self.scanning {
                     self.reject("timestamp");
@@ -151,30 +188,22 @@ impl Follower {
                     off = (off + 8) % size;
                     continue;
                 }
-                let mut data = vec![0u8; payload_len + AUD.len()];
-                // Bytes the writer still had to write before reaching `off`.
-                let room = (off + size - wp) % size;
-                let copied = copy_ring(m, size, at, &mut data[..payload_len]);
-                let moved = (m.word(H_WRITE) as usize + size - wp) % size;
-                if copied && moved >= room {
-                    // The writer lapped this record during the copy.
-                    self.reject("overrun");
-                    off = m.word(H_WRITE) as usize & !7;
-                    continue;
-                }
+                let aud: &[u8] = if hevc { &AUD_HEVC } else { &AUD };
+                let mut data = vec![0u8; payload_len + aud.len()];
+                let Some(copied) = self.take(m, size, wp, &mut off, at, &mut data[..payload_len]) else { continue };
                 if !copied || !bcmedia::starts_annexb(&data) {
                     self.reject("start code");
                     off = (off + 8) % size;
                     continue;
                 }
-                data[payload_len..].copy_from_slice(&AUD);
+                data[payload_len..].copy_from_slice(aud);
                 self.last_ts = ts_us;
                 if key {
                     self.need_key = false;
                     self.scanning = false;
                 }
                 if !self.need_key {
-                    out.push(Frame { key, ts_us, data });
+                    out.push(Frame { key, hevc, audio: false, ts_us, data });
                 }
             }
             off = (off + rec.len) % size;
@@ -451,6 +480,25 @@ mod tests {
         r.poll(&f, &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(r.last_reject, Some("overrun"));
+    }
+
+    #[test]
+    fn aac_passes_after_the_first_key_only() {
+        use crate::bcmedia::aac;
+        let f = Fake::new(1 << 16);
+        let mut r = Follower::new();
+        let mut out = vec![];
+        r.poll(&f, &mut out);
+        f.put(&aac(0xe6));
+        f.put(&video(true, 10, 72, &nal(0x65, 20)));
+        f.put(&aac(0xe6));
+        f.put(&audio(40));
+        f.put(&video(false, 20, 64, &nal(0x41, 20)));
+        r.poll(&f, &mut out);
+        let kinds: Vec<(bool, bool, u64)> = out.iter().map(|f| (f.key, f.audio, f.ts_us)).collect();
+        assert_eq!(kinds, vec![(true, false, 10), (false, true, 10), (false, false, 20)]);
+        assert!(crate::bcmedia::starts_adts(&out[1].data) && out[1].data.len() == 0xe6);
+        assert_eq!(r.rejects, 0);
     }
 
     #[test]

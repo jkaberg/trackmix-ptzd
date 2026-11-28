@@ -6,9 +6,12 @@
 /// What one record is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// I- or P-frame; `payload` is Annex-B H.264/H.265.
-    Video { key: bool, ts_us: u64, payload_at: usize, payload_len: usize },
-    /// Audio or info record: skipped.
+    /// I- or P-frame; `payload` is Annex-B H.264 (or H.265 when `hevc`).
+    Video { key: bool, hevc: bool, ts_us: u64, payload_at: usize, payload_len: usize },
+    /// "05wb": AAC in ADTS frames, no timestamp (checked on the camera:
+    /// ADTS AAC-LC 16 kHz mono, one frame per record).
+    Aac { payload_at: usize, payload_len: usize },
+    /// ADPCM audio or info record: skipped.
     Other,
 }
 
@@ -62,12 +65,13 @@ pub fn parse(b: &[u8], avail: usize) -> Result<Rec, Bad> {
         }
         let at = VIDEO_HDR + add;
         Rec {
-            kind: Kind::Video { key: tag[1] == b'0', ts_us: hi << 32 | lo, payload_at: at, payload_len: plen },
+            kind: Kind::Video { key: tag[1] == b'0', hevc: codec == b"H265", ts_us: hi << 32 | lo, payload_at: at, payload_len: plen },
             len: at + plen + pad8(plen),
         }
     } else if digit(tag[0]) && digit(tag[1]) && &tag[2..4] == b"wb" {
         let n = u16_at(b, 4).ok_or(Bad::Short)?;
-        Rec { kind: Kind::Other, len: 8 + n + pad8(n) }
+        let kind = if &tag[0..2] == b"05" && n >= 7 { Kind::Aac { payload_at: 8, payload_len: n } } else { Kind::Other };
+        Rec { kind, len: 8 + n + pad8(n) }
     } else if tag == b"1001" || tag == b"2001" {
         let n = u32_at(b, 4).ok_or(Bad::Short)?;
         if !(8..=256).contains(&n) {
@@ -86,6 +90,11 @@ pub fn parse(b: &[u8], avail: usize) -> Result<Rec, Bad> {
 /// The start of an I-frame record header ("C0dc").
 pub fn is_key_tag(b: &[u8]) -> bool {
     b.len() >= 4 && b[0].is_ascii_digit() && b[1] == b'0' && &b[2..4] == b"dc"
+}
+
+/// ADTS sync word at the beginning of an AAC payload.
+pub fn starts_adts(p: &[u8]) -> bool {
+    p.len() >= 7 && p[0] == 0xff && p[1] & 0xf0 == 0xf0
 }
 
 /// Annex-B start code at the beginning of a payload.
@@ -109,10 +118,28 @@ pub(crate) fn video(key: bool, ts_us: u64, add: usize, payload: &[u8]) -> Vec<u8
 
 #[cfg(test)]
 pub(crate) fn audio(n: usize) -> Vec<u8> {
-    let mut v = b"05wb".to_vec();
+    // ADPCM: skipped by the follower.
+    let mut v = b"01wb".to_vec();
     v.extend_from_slice(&(n as u16).to_le_bytes());
     v.extend_from_slice(&(n as u16).to_le_bytes());
     v.extend(std::iter::repeat_n(0x55, n + pad8(n)));
+    v
+}
+
+/// "05wb" record with one ADTS frame of `n` bytes (header included), as on
+/// the camera: AAC-LC, 16 kHz, mono.
+#[cfg(test)]
+pub(crate) fn aac(n: usize) -> Vec<u8> {
+    let mut v = b"05wb".to_vec();
+    v.extend_from_slice(&(n as u16).to_le_bytes());
+    v.extend_from_slice(&(n as u16).to_le_bytes());
+    let mut f = vec![0xff, 0xf9, 0x60, 0x40, 0, 0x1f, 0xfc];
+    f[3] |= ((n >> 11) & 3) as u8;
+    f[4] = (n >> 3) as u8;
+    f[5] |= ((n & 7) << 5) as u8;
+    f.resize(n, 0x21);
+    v.extend_from_slice(&f);
+    v.extend(std::iter::repeat_n(0, pad8(n)));
     v
 }
 
@@ -129,13 +156,17 @@ mod tests {
         ];
         let r = parse(&h, 1 << 20).unwrap();
         assert_eq!(r.len, 128);
-        assert_eq!(r.kind, Kind::Video { key: false, ts_us: 0x3a_c2da_ec9c, payload_at: 0x58, payload_len: 0x21 });
+        assert_eq!(r.kind, Kind::Video { key: false, hevc: false, ts_us: 0x3a_c2da_ec9c, payload_at: 0x58, payload_len: 0x21 });
     }
 
     #[test]
-    fn audio_and_info_are_skipped() {
+    fn audio_and_info_records() {
         let a = audio(0x120);
         assert_eq!(parse(&a, a.len()).unwrap(), Rec { kind: Kind::Other, len: 0x128 });
+        // Camera "05wb" header: e6 00 e6 00, then ADTS.
+        let a = aac(0xe6);
+        assert_eq!(parse(&a, a.len()).unwrap(), Rec { kind: Kind::Aac { payload_at: 8, payload_len: 0xe6 }, len: 0xf0 });
+        assert!(starts_adts(&a[8..]));
         let mut i = b"1001".to_vec();
         i.extend_from_slice(&32u32.to_le_bytes());
         assert_eq!(parse(&i, 64).unwrap().len, 32);

@@ -240,30 +240,17 @@ fn build(mut kv: Kv) -> Result<Conf, String> {
     kv.set("stream_bind", &mut st.bind)?;
     kv.flag("stream_auth", &mut st.auth)?;
     kv.set("stream_max_clients", &mut st.max_clients)?;
-    kv.set("stream_udp_chunk", &mut st.udp_chunk)?;
     if let Some(us) = kv.take::<u64>("stream_poll_us")? {
         if !(100..=20_000).contains(&us) {
             return Err(format!("stream_poll_us must be 100..20000, got {us}"));
         }
         st.poll = Duration::from_micros(us);
     }
-    if let Some(v) = kv.take::<String>("stream_shm_key")? {
-        let k = match v.strip_prefix("0x") {
-            Some(h) => i32::from_str_radix(h, 16).ok(),
-            None => v.parse().ok(),
-        };
-        st.shm_key = k.filter(|k| *k > 0 && *k <= 0x7fff_0000).ok_or_else(|| format!("stream_shm_key must be a positive key, got {v:?}"))?;
+    if let Some(v) = kv.take::<String>("stream_rings")? {
+        st.rings = parse_rings(&v)?;
     }
-    if let Some(v) = kv.take::<String>("stream_udp")? {
-        st.udp = v
-            .split(',')
-            .map(str::trim)
-            .filter(|x| !x.is_empty() && *x != "off")
-            .map(|x| x.parse().map_err(|_| format!("stream_udp needs ip:port[,ip:port], got {x:?}")))
-            .collect::<Result<_, _>>()?;
-    }
-    if !(64..=65000).contains(&st.udp_chunk) {
-        return Err("stream_udp_chunk must be 64..65000".into());
+    if !(1..=16).contains(&st.max_clients) {
+        return Err(format!("stream_max_clients must be 1..16, got {}", st.max_clients));
     }
 
     if let Some(v) = kv.take::<String>("mock_device_home_delay_secs")? {
@@ -293,6 +280,33 @@ fn build(mut kv: Kv) -> Result<Conf, String> {
         return Err("reolink_http_timeout_secs must be > 0".into());
     }
     Ok(c)
+}
+
+/// `name=key[,name=key]`: path names `[a-z0-9_]`, keys hex (0x..) or
+/// decimal SysV keys. The first ring is also served at `/`.
+fn parse_rings(v: &str) -> Result<Vec<(String, i32)>, String> {
+    let mut out: Vec<(String, i32)> = Vec::new();
+    for item in v.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+        let bad = || format!("stream_rings needs name=key[,name=key], got {item:?}");
+        let (name, key) = item.split_once('=').ok_or_else(bad)?;
+        let (name, key) = (name.trim(), key.trim());
+        let k = match key.strip_prefix("0x") {
+            Some(h) => i32::from_str_radix(h, 16).ok(),
+            None => key.parse().ok(),
+        };
+        let k = k.filter(|k| *k > 0 && *k <= 0x7fff_0000).ok_or_else(bad)?;
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            return Err(bad());
+        }
+        if out.iter().any(|(n, _)| n == name) {
+            return Err(format!("stream_rings: {name:?} twice"));
+        }
+        out.push((name.to_string(), k));
+    }
+    if out.is_empty() {
+        return Err("stream_rings is empty".into());
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -351,14 +365,16 @@ mod tests {
     fn stream_keys() {
         let c = parse("").ok().unwrap();
         assert!(!c.stream.enabled());
-        let c = parse("stream_port = 8557\nstream_udp = 192.168.1.6:5600, 10.0.0.2:1\nstream_shm_key = 0x1f\nstream_poll_us = 500\nstream_auth = off\n").ok().unwrap();
+        assert_eq!(c.stream.rings[0], ("sub".to_string(), 0x11));
+        assert_eq!(c.stream.rings.len(), 4);
+        let c = parse("stream_port = 8557\nstream_rings = wide=0x11, main=16\nstream_poll_us = 500\nstream_auth = off\n").ok().unwrap();
         assert!(c.stream.enabled() && !c.stream.auth);
         assert_eq!(c.stream.port, 8557);
-        assert_eq!(c.stream.udp.len(), 2);
-        assert_eq!(c.stream.shm_key, 0x1f);
+        assert_eq!(c.stream.rings, vec![("wide".to_string(), 0x11), ("main".to_string(), 16)]);
         assert_eq!(c.stream.poll, Duration::from_micros(500));
-        for bad in ["stream_udp = nope", "stream_poll_us = 5", "stream_shm_key = -1", "stream_udp_chunk = 10"] {
+        for bad in ["stream_rings = x", "stream_rings = A=1", "stream_rings = a=1,a=2", "stream_rings = a=-1", "stream_rings = ,", "stream_poll_us = 5", "stream_max_clients = 0", "stream_udp = 1.2.3.4:5"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }
+
 }

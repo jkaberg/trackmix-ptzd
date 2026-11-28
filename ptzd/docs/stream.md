@@ -1,11 +1,22 @@
-# ptzd stream tap: low-latency detect stream
+# ptzd stream tap: low-latency camera streams
 
-ptzd copies the wide sub stream straight out of the encoder's shared-memory
-ring and serves it as raw H.264. It skips Reolink's RTSP and FLV servers,
-where most of the delay was. Frigate's detector sees a move end about 0.26 s
-after the motors stop, against 0.65-0.72 s over FLV. That let `settle_secs`
-drop from 1.3 to 0.45, so every autotracking move cycle is about 0.85 s
-shorter.
+ptzd copies the camera's streams straight out of the encoder's shared-memory
+rings and serves them over HTTP, as raw H.264/H.265 or as MPEG-TS with the
+AAC audio. It skips Reolink's RTSP and FLV servers, where most of the delay
+was. Frigate's detector sees a move end about 0.26 s after the motors stop,
+against 0.65-0.72 s over FLV. That let `settle_secs` drop from 1.3 to 0.45,
+so every autotracking move cycle is about 0.85 s shorter.
+
+| Path | Ring | Stream |
+|---|---|---|
+| `/sub` (also `/`) | 0x11 | wide sub, H.264 High 896x512, ~20 fps, ~0.6 Mbit/s |
+| `/main` | 0x10 | wide main, HEVC 3840x2160, 25 fps, ~7 Mbit/s |
+| `/tele_main` | 0x1f | tele main, HEVC 1920x1080, 20 fps, ~4.4 Mbit/s |
+| `/tele_sub` | 0x20 | tele sub, H.264 896x512, 20 fps |
+
+A path is raw Annex-B (`video/h264` or `video/h265`). The same path with
+`.ts` (`/main.ts`) is MPEG-TS (`video/mp2t`) with the ring's timestamps and
+its AAC audio. Raw is for detect; TS is for recording and live view.
 
 ## 1. Where the delay was (2026-11-28, read-only probes on the camera)
 
@@ -26,11 +37,13 @@ Reolink's servers, and the tap replaces that part.
 ## 2. The ring (verified on the camera)
 
 - `router` creates SysV shm pairs: a 35792-byte header segment at key K and
-  a data ring at key K + 0x4f0 (checked on four pairs). K = 0x11 is the wide
-  sub stream: 896x512, H.264 High, no B-frames, checked from the SPS. The
-  keys are fixed; shmids change at every boot.
-- Header u32 at 0x58 is the ring size (0x280000) and u32 at 0x5c is the write
-  offset. Reader slots start at 0x8b8. ptzd attaches `SHM_RDONLY` and never
+  a data ring at key K + 0x4f0 (checked on four pairs). The table above maps
+  the keys, each checked from its SPS/VPS and a 20 s dump through the
+  follower (`examples/ringdump.rs`); none has B-frames. 0x16/0x17 and
+  0x25/0x26 exist but stay empty (probably the on-demand ext and mobile
+  streams). The keys are fixed; shmids change at every boot.
+- Header u32 at 0x58 is the ring size (0x280000 for the subs, 13.6 MB for
+  the mains) and u32 at 0x5c is the write offset. Reader slots start at 0x8b8. ptzd attaches `SHM_RDONLY` and never
   registers a slot.
 - The data ring is a plain byte ring. A record that reaches the end continues
   at offset 0: an I-frame at 0x278cb8 ran on to 0x7800. Records start on
@@ -46,28 +59,40 @@ Reolink's servers, and the tap replaces that part.
     neolink reads it as u32 plus an unknown word). Then come the additional
     header (64 bytes on P-frames, 72 on I-frames), the Annex-B payload, and
     padding to 8 bytes.
-  - `"05wb"` (AAC) and `"01wb"` (ADPCM) carry a u16 length at +4.
+  - `"05wb"` is AAC: a u16 length at +4 (repeated at +6), then one ADTS
+    frame at +8, AAC-LC 16 kHz mono (1024 samples, 64 ms). It has no
+    timestamp. `"01wb"` (ADPCM) has the same length field and is skipped.
   - `"1001"` and `"2001"` (info records) carry their size at +4.
 - The ring holds about 40 s of sub stream (one wrap every ~40 s at night).
 
 ## 3. Design
 
-A `stream` thread polls the write offset every 1 ms (`stream_poll_us`). It
-copies each finished video record out of the ring and passes it to the sinks.
+One reader thread per ring polls its write offset every 1 ms
+(`stream_poll_us`) while the ring has a client, and every 20 ms while it has
+none. Idle rings stay attached, so codec and audio are known before the
+first TS client arrives. Each finished record is copied out of the ring and
+handed to that ring's clients.
 
-- **HTTP pull** (`stream_port`): HTTP/1.0 `GET`, with Basic auth checked by
-  the same cached Reolink login as ONVIF, then a raw Annex-B body.
-  `TCP_NODELAY` is set. A client starts at the next I-frame. Each client has
-  a 50-frame queue; a client that falls behind is dropped, so the reader
-  never blocks on a socket.
-- **UDP push** (`stream_udp = ip:port[,ip:port]`): raw Annex-B in datagrams of
-  `stream_udp_chunk` bytes (1400 by default), sent to fixed targets. It has no
-  listener and needs no auth. It is off by default.
-
-Each frame ends with an access unit delimiter (`00 00 00 01 09 f0`). ffmpeg's
-H.264 parser only emits a frame once it sees the start of the next one; the
-trailing delimiter is that start, so a frame leaves the demuxer without
-waiting about 50 ms for the next frame.
+- **HTTP** (`stream_port`): HTTP/1.0 `GET`, with Basic auth checked by the
+  same cached Reolink login as ONVIF, then the body. `TCP_NODELAY` is set. A
+  client starts at the next I-frame. Each client has a 100-record queue
+  (about 2.5 s of video and audio); a client that falls behind is dropped, so
+  the reader never blocks on a socket.
+- **Raw**: each frame is written as it left the ring, with an access unit
+  delimiter appended (H.264 `00 00 00 01 09 f0`, H.265
+  `00 00 00 01 46 01 50`). ffmpeg's parser only emits a frame once it sees
+  the start of the next one; the trailing delimiter is that start, so a frame
+  leaves the demuxer without waiting a frame interval for the next one.
+  Audio records are not sent.
+- **MPEG-TS** (`ts.rs`): one program, video on PID 0x100 (stream type 0x1b
+  or 0x24, PCR there), ADTS AAC on 0x101 (0x0f). PAT and PMT go before every
+  I-frame. Video PTS comes from the ring's µs timestamps, DTS = PTS. Audio
+  PTS counts samples from the video clock and is re-anchored when it drifts
+  more than 300 ms. A ring clock that steps back or jumps over 1 s (encoder
+  restart, reattach) re-bases the PTS, so it keeps counting for a client that
+  stays connected. I-frames set the random access indicator. Each frame is
+  muxed when it leaves the ring, the same as raw, with the same trailing
+  delimiter.
 
 The follower never trusts the ring:
 - Records that are not finished yet are left for the next poll.
@@ -78,14 +103,16 @@ The follower never trusts the ring:
 - A join at an arbitrary write offset scans the same way without logging.
 - If the ring shows no new record for 5 s, the thread reattaches by key.
 - A header that claims a record as long as the ring is rejected, not
-  waited on. The start code is checked before a payload is copied.
+  waited on. The start code is checked before a payload is copied; an audio
+  payload must start with an ADTS sync word.
 - After each copy the write offset is read again; a frame the writer
   lapped during the copy is dropped ("overrun").
 
-The HTTP side caps connections before auth (`2 x stream_max_clients + 2`).
-Each one has a 5 s deadline for the whole request header. `max_clients` is
-checked and taken under one lock, and a client that leaves before its first
-I-frame frees its slot at once. A failed `accept` backs off 100 ms.
+The HTTP side caps connections before auth (`stream_max_clients` x rings
++ 2). Each one has a 5 s deadline for the whole request header.
+`stream_max_clients` is per ring, checked and taken under one lock, and a
+client that leaves before its first I-frame frees its slot at once. A failed
+`accept` backs off 100 ms.
 
 Known limits:
 - The copy out of the ring is a plain memcpy of memory another process
@@ -93,6 +120,14 @@ Known limits:
   checked instead.
 - Failed logins on the stream port use the same Reolink login rate limit as
   ONVIF, so wrong-password floods on either port delay logins on both.
+- MPEG-TS read straight by ffmpeg: its parser starts the next frame at the
+  trailing delimiter, so every frame carries the previous frame's PTS (one
+  frame early), and the frame after an I-frame repeats its PTS once a GOP.
+  go2rtc takes PES timestamps as they are; its output is exact.
+- A frame over 65527 bytes (4K I-frames, once a GOP) goes in one unbounded
+  PES. ffmpeg and go2rtc hand such a PES on only when the next one starts,
+  one frame interval later. Splitting it into bounded PES was tried: go2rtc
+  1.9.14 took each part as a frame and the HEVC decode broke.
 
 The stream code never unwraps and never indexes without a bounds check. The
 release profile is `panic = "abort"`, so a panic there would also stop motor
@@ -100,21 +135,25 @@ control.
 
 ### Why this shape (steelman)
 
-- **TCP vs UDP.** The host side of the TCP path is measured below at about
-  4 ms, ptzd's own share included. UDP can only save part of the 0.6 ms
+- **No UDP.** The host side of the TCP path is measured below at about
+  4 ms, ptzd's own share included. UDP could only save part of the 0.6 ms
   network RTT, and a lost datagram smears the picture until the next IDR
-  (1 s GOP). UDP is also blocked here: the router drops UDP that the camera
-  VLAN starts toward the LAN (tcpdump on the host saw nothing). The push is
-  built but unverified end to end, and it is off.
+  (1 s GOP). The router here also drops UDP that the camera VLAN starts
+  toward the LAN. An earlier UDP push was removed.
 - **Zero copy.** Copying a 60 KB I-frame out of the ring takes about 0.1 ms
   on the Cortex-A9. The kernel copies again on `send()` either way, and the
   owned copy is what gets validated. ptzd's whole share, from the write
   offset moving to the last `send()`, averages 0.40-0.44 ms (logged once a
   minute).
 - **Why not RTSP/RTP?** It would mean more code in ptzd, and ffmpeg's RTSP
-  demuxer adds a reorder queue. Frigate stamps frames with the wall clock at
-  read time, so container timestamps are not needed; ffmpeg gets
-  `-use_wallclock_as_timestamps 1`.
+  demuxer adds a reorder queue. For detect, Frigate stamps frames with the
+  wall clock at read time, so container timestamps are not needed; ffmpeg
+  gets `-use_wallclock_as_timestamps 1`. Recording needs real timestamps and
+  the audio, which MPEG-TS carries with a few hundred lines and no state
+  beyond continuity counters; go2rtc reads it over HTTP as is.
+- **No transcoding.** The main streams stay HEVC: the encoder is only
+  reachable inside `device` (above), and the Cortex-A9 cannot encode 4K in
+  software.
 - **Format risk.** The ring format is undocumented by Reolink. Every field is
   checked; on anything unexpected the tap resyncs or stops sending and logs,
   and it never guesses. The firmware image is pinned, so this only matters on
@@ -149,20 +188,21 @@ leaves ffmpeg (`latbench.py`).
     settle would take about 1.6 s.
 - **Not yet measured:** day light, and a full day of soak.
 
+MPEG-TS against raw, same ring, read at the same time and matched frame by
+frame on decoded content (`tsdelay.py`, 30 s each, after the move):
+
+| Ring | Frames matched | TS minus raw, median | p90 | max |
+|---|---|---|---|---|
+| sub | 310 | +0.1 ms | +1.0 ms | +12 ms |
+| main | 705 | +1.7 ms | +37 ms | +88 ms |
+
+The main tail is two software 4K HEVC decoders sharing the bench host, plus
+the unbounded I-frame PES (§3) once a GOP. go2rtc 1.9.14 reads all four `.ts`
+paths with HTTP Basic in the URL: codecs and AAC detected, 8 s captures
+decode with no errors. ptzd uses 6.8% of the camera's CPU while serving
+detect, the main and both tele streams.
+
 ## 5. Frigate side
 
-```yaml
-- path: http://{FRIGATE_REOLINK_USER}:{FRIGATE_REOLINK_PASSWORD}@<camera>:8557/
-  input_args: [-fflags, nobuffer, -flags, low_delay, -probesize, '32',
-               -analyzeduration, '0', -reconnect, '1', -reconnect_streamed, '1',
-               -reconnect_delay_max, '2', -f, h264, -use_wallclock_as_timestamps, '1']
-  roles: [detect]
-# camera level:
-hwaccel_args: [-hwaccel, none]
-output_args:
-  detect: -vf framestep=2,scale=896:512 -threads 2 -f rawvideo -pix_fmt yuv420p
-```
-
-Frigate's movement time prediction leads the target by the image delay:
-`movement_weights` index 2 = 0.1635 + 0.26 / 0.3005 = 1.0287 (it was 2.1602
-for FLV's 0.6 s). When ptzd restarts, ffmpeg reconnects within about 2 s.
+Config, the reasons for each setting and calibration: [frigate.md](frigate.md).
+When ptzd restarts, ffmpeg and go2rtc reconnect within about 2 s.

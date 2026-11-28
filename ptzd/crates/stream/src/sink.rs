@@ -1,11 +1,12 @@
-//! Sinks for ring frames: UDP push and HTTP pull, plus the reader thread.
+//! HTTP pull of ring frames, one reader thread per ring.
 use crate::ring::Frame;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
-/// Frames queued per HTTP client before it counts as stalled (~2.5 s).
-const CLIENT_QUEUE: usize = 50;
+/// Frames queued per HTTP client before it counts as stalled: about 2.5 s of
+/// video plus the audio records between the frames.
+const CLIENT_QUEUE: usize = 100;
 
 struct Client {
     tx: SyncSender<Arc<Frame>>,
@@ -97,20 +98,57 @@ pub fn basic_credentials(v: &str) -> Option<(String, String)> {
     Some((u.to_string(), p.to_string()))
 }
 
+/// What a request path asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// Annex-B elementary stream, each frame closed by an AUD.
+    Raw,
+    /// MPEG-TS with PTS and the ring's AAC audio.
+    Ts,
+}
+
+/// `/` is the first ring raw; `/<name>` raw; `/<name>.ts` MPEG-TS. A query
+/// string is ignored.
+pub fn route(target: &str, names: &[String]) -> Option<(usize, Format)> {
+    let path = target.split('?').next()?.strip_prefix('/')?;
+    if path.is_empty() {
+        return (!names.is_empty()).then_some((0, Format::Raw));
+    }
+    let (name, fmt) = match path.strip_suffix(".ts") {
+        Some(n) => (n, Format::Ts),
+        None => (path, Format::Raw),
+    };
+    names.iter().position(|n| n == name).map(|i| (i, fmt))
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use super::*;
     use crate::ring::{Follower, Mem};
     use crate::shm::Shm;
+    use crate::ts::TsMux;
     use crate::StreamConfig;
     use ptzd_core::{AuthResult, Authenticator};
     use std::io::{Read, Write};
-    use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::sync::atomic::AtomicUsize;
     use std::time::{Duration, Instant};
 
     /// Whole request header must arrive within this.
     const HEADER_DEADLINE: Duration = Duration::from_secs(5);
+    /// Ring poll interval while no client is connected. The reader stays
+    /// attached so it knows the codec and whether the ring carries audio
+    /// before the first TS client's PMT.
+    const IDLE_POLL: Duration = Duration::from_millis(20);
+
+    /// One ring as the HTTP side sees it.
+    struct Ring {
+        name: String,
+        key: i32,
+        hub: Hub,
+        hevc: AtomicBool,
+        audio: AtomicBool,
+    }
 
     /// Counts a connection thread; the count drops with the guard.
     struct Slot(Arc<AtomicUsize>);
@@ -120,24 +158,27 @@ mod imp {
         }
     }
 
-    /// Starts the reader thread and, if a port is set, the HTTP listener.
+    /// Starts one reader thread per ring and the HTTP listener.
     pub fn spawn(cfg: StreamConfig, auth: Arc<dyn Authenticator>) -> std::io::Result<()> {
-        let hub = Arc::new(Hub::default());
-        if cfg.port != 0 {
-            let l = TcpListener::bind(SocketAddr::new(cfg.bind, cfg.port))?;
-            log::info!("stream: http on {}", l.local_addr()?);
-            let (hub, cfg) = (hub.clone(), cfg.clone());
-            std::thread::Builder::new().name("stream-http".into()).spawn(move || accept(l, hub, auth, cfg))?;
+        let rings: Arc<Vec<Ring>> = Arc::new(
+            cfg.rings
+                .iter()
+                .map(|(name, key)| Ring {
+                    name: name.clone(),
+                    key: *key,
+                    hub: Hub::default(),
+                    hevc: AtomicBool::new(false),
+                    audio: AtomicBool::new(false),
+                })
+                .collect(),
+        );
+        let l = TcpListener::bind(SocketAddr::new(cfg.bind, cfg.port))?;
+        log::info!("stream: http on {}, rings {:?}", l.local_addr()?, cfg.rings);
+        for i in 0..rings.len() {
+            let (rings, cfg) = (rings.clone(), cfg.clone());
+            std::thread::Builder::new().name(format!("stream-{}", rings[i].name)).spawn(move || reader(&cfg, &rings[i]))?;
         }
-        let udp = if cfg.udp.is_empty() {
-            None
-        } else {
-            let s = UdpSocket::bind("0.0.0.0:0")?;
-            s.set_nonblocking(true)?;
-            log::info!("stream: udp to {:?}", cfg.udp);
-            Some(s)
-        };
-        std::thread::Builder::new().name("stream".into()).spawn(move || reader(cfg, hub, udp))?;
+        std::thread::Builder::new().name("stream-http".into()).spawn(move || accept(l, rings, auth, cfg))?;
         Ok(())
     }
 
@@ -145,36 +186,36 @@ mod imp {
     struct Stats {
         frames: u64,
         bytes: u64,
-        udp_drops: u64,
-        /// Time from seeing the write offset move to the last send, µs.
+        /// Time from seeing the write offset move to the last hand-off, µs.
         lat_max: u128,
         lat_sum: u128,
     }
 
-    fn reader(cfg: StreamConfig, hub: Arc<Hub>, udp: Option<UdpSocket>) {
+    fn reader(cfg: &StreamConfig, r: &Ring) {
         let mut st = Stats::default();
         let mut last_log = Instant::now();
         let mut frames = Vec::new();
         loop {
-            let shm = match Shm::open(cfg.shm_key) {
+            let shm = match Shm::open(r.key) {
                 Ok(s) => s,
                 Err(e) => {
-                    log::warn!("stream: ring key {:#x}: {e}; retrying", cfg.shm_key);
-                    std::thread::sleep(Duration::from_secs(2));
+                    log::warn!("stream {}: ring key {:#x}: {e}; retrying", r.name, r.key);
+                    std::thread::sleep(Duration::from_secs(10));
                     continue;
                 }
             };
-            log::info!("stream: attached ring key {:#x}, {} bytes", cfg.shm_key, shm.data_len());
+            log::info!("stream {}: attached ring key {:#x}, {} bytes", r.name, r.key, shm.data_len());
             let mut f = Follower::new();
             let mut wp = shm.word(crate::ring::H_WRITE);
             let mut moved = Instant::now();
             let mut rejects = 0;
             loop {
-                std::thread::sleep(cfg.poll);
+                let active = r.hub.clients() > 0;
+                std::thread::sleep(if active { cfg.poll } else { IDLE_POLL });
                 let now_wp = shm.word(crate::ring::H_WRITE);
                 if now_wp == wp {
                     if moved.elapsed() > cfg.stall {
-                        log::warn!("stream: ring idle for {:?}, reattaching", cfg.stall);
+                        log::warn!("stream {}: ring idle for {:?}, reattaching", r.name, cfg.stall);
                         break;
                     }
                     continue;
@@ -185,35 +226,36 @@ mod imp {
                 f.poll(&shm, &mut frames);
                 if f.rejects != rejects {
                     rejects = f.rejects;
-                    log::warn!("stream: resync ({}), {} so far", f.last_reject.unwrap_or("?"), rejects);
+                    log::warn!("stream {}: resync ({}), {} so far", r.name, f.last_reject.unwrap_or("?"), rejects);
                 }
                 for fr in frames.drain(..) {
-                    if let Some(s) = &udp {
-                        for to in &cfg.udp {
-                            for c in fr.data.chunks(cfg.udp_chunk.max(64)) {
-                                if s.send_to(c, to).is_err() {
-                                    st.udp_drops += 1;
-                                }
-                            }
-                        }
+                    if fr.audio {
+                        r.audio.store(true, Ordering::Relaxed);
+                    } else {
+                        r.hevc.store(fr.hevc, Ordering::Relaxed);
+                    }
+                    if !active {
+                        continue;
                     }
                     st.bytes += fr.data.len() as u64;
-                    hub.send(&Arc::new(fr));
+                    r.hub.send(&Arc::new(fr));
                     st.frames += 1;
                     let l = seen.elapsed().as_micros();
                     st.lat_sum += l;
                     st.lat_max = st.lat_max.max(l);
                 }
                 if last_log.elapsed() >= Duration::from_secs(60) {
-                    log::info!(
-                        "stream: {} frames, {} kB, {} http clients, udp drops {}, ring->sent avg {} us max {} us",
-                        st.frames,
-                        st.bytes / 1000,
-                        hub.clients(),
-                        st.udp_drops,
-                        st.lat_sum / st.frames.max(1) as u128,
-                        st.lat_max
-                    );
+                    if st.frames > 0 {
+                        log::info!(
+                            "stream {}: {} records, {} kB, {} clients, ring->queued avg {} us max {} us",
+                            r.name,
+                            st.frames,
+                            st.bytes / 1000,
+                            r.hub.clients(),
+                            st.lat_sum / st.frames.max(1) as u128,
+                            st.lat_max
+                        );
+                    }
                     st = Stats::default();
                     last_log = Instant::now();
                 }
@@ -221,10 +263,10 @@ mod imp {
         }
     }
 
-    fn accept(l: TcpListener, hub: Arc<Hub>, auth: Arc<dyn Authenticator>, cfg: StreamConfig) {
+    fn accept(l: TcpListener, rings: Arc<Vec<Ring>>, auth: Arc<dyn Authenticator>, cfg: StreamConfig) {
         // Connections, authenticated or not, each with a thread.
         let conns = Arc::new(AtomicUsize::new(0));
-        let cap = cfg.max_clients * 2 + 2;
+        let cap = cfg.max_clients * rings.len() + 2;
         for s in l.incoming() {
             let s = match s {
                 Ok(s) => s,
@@ -241,11 +283,11 @@ mod imp {
                 continue;
             }
             let slot = Slot(conns.clone());
-            let (hub, auth, cfg) = (hub.clone(), auth.clone(), cfg.clone());
+            let (rings, auth, cfg) = (rings.clone(), auth.clone(), cfg.clone());
             let _ = std::thread::Builder::new().name("stream-client".into()).spawn(move || {
                 let _slot = slot;
                 let peer = s.peer_addr().ok();
-                if let Err(e) = client(s, &hub, &*auth, &cfg) {
+                if let Err(e) = client(s, &rings, &*auth, &cfg) {
                     log::debug!("stream: client {peer:?}: {e}");
                 }
             });
@@ -267,7 +309,7 @@ mod imp {
         s.write_all(format!("HTTP/1.0 {status}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())
     }
 
-    fn client(mut s: TcpStream, hub: &Hub, auth: &dyn Authenticator, cfg: &StreamConfig) -> std::io::Result<()> {
+    fn client(mut s: TcpStream, rings: &[Ring], auth: &dyn Authenticator, cfg: &StreamConfig) -> std::io::Result<()> {
         s.set_nodelay(true)?;
         let deadline = Instant::now() + HEADER_DEADLINE;
         let mut req = Vec::new();
@@ -285,9 +327,9 @@ mod imp {
             req.extend_from_slice(&buf[..n]);
         }
         let text = String::from_utf8_lossy(&req);
-        if !text.starts_with("GET ") {
+        let Some(target) = text.strip_prefix("GET ").and_then(|r| r.split(' ').next()) else {
             return reply(&mut s, "405 Method Not Allowed", "");
-        }
+        };
         if cfg.auth {
             let cred = text
                 .lines()
@@ -303,15 +345,38 @@ mod imp {
                 AuthResult::Unavailable => return reply(&mut s, "503 Service Unavailable", ""),
             }
         }
-        let Some(me) = hub.join(cfg.max_clients) else {
+        let names: Vec<String> = rings.iter().map(|r| r.name.clone()).collect();
+        let Some((ri, fmt)) = route(target, &names) else {
+            return reply(&mut s, "404 Not Found", "");
+        };
+        let ring = &rings[ri];
+        let Some(me) = ring.hub.join(cfg.max_clients) else {
             return reply(&mut s, "503 Service Unavailable", "");
         };
-        s.write_all(b"HTTP/1.0 200 OK\r\nContent-Type: video/h264\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n")?;
+        let ctype = match fmt {
+            Format::Ts => "video/mp2t",
+            Format::Raw if ring.hevc.load(Ordering::Relaxed) => "video/h265",
+            Format::Raw => "video/h264",
+        };
+        s.write_all(format!("HTTP/1.0 200 OK\r\nContent-Type: {ctype}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n").as_bytes())?;
         s.set_write_timeout(Some(Duration::from_secs(2)))?;
-        log::info!("stream: client {:?} joined", s.peer_addr().ok());
+        log::info!("stream {}: client {:?} joined ({fmt:?})", ring.name, s.peer_addr().ok());
+        let mut mux: Option<TsMux> = None;
+        let mut out = Vec::new();
         loop {
             match me.rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(f) => s.write_all(&f.data)?,
+                Ok(f) => match fmt {
+                    Format::Raw if f.audio => {}
+                    Format::Raw => s.write_all(&f.data)?,
+                    Format::Ts => {
+                        let m = mux.get_or_insert_with(|| TsMux::new(f.hevc, ring.audio.load(Ordering::Relaxed)));
+                        out.clear();
+                        m.frame(&f, &mut out);
+                        if !out.is_empty() {
+                            s.write_all(&out)?;
+                        }
+                    }
+                },
                 // No frames (ring stalled, or no I-frame yet): leave if the peer did.
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !closed(&s) => {}
                 Err(_) => return Ok(()),
@@ -328,7 +393,20 @@ mod tests {
     use super::*;
 
     fn fr(key: bool) -> Arc<Frame> {
-        Arc::new(Frame { key, ts_us: 1, data: vec![1] })
+        Arc::new(Frame { key, hevc: false, audio: false, ts_us: 1, data: vec![1] })
+    }
+
+    #[test]
+    fn routes() {
+        let n: Vec<String> = ["sub", "main"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(route("/", &n), Some((0, Format::Raw)));
+        assert_eq!(route("/?x=1", &n), Some((0, Format::Raw)));
+        assert_eq!(route("/main", &n), Some((1, Format::Raw)));
+        assert_eq!(route("/main.ts", &n), Some((1, Format::Ts)));
+        assert_eq!(route("/sub.ts?a", &n), Some((0, Format::Ts)));
+        assert_eq!(route("/tele", &n), None);
+        assert_eq!(route("main", &n), None);
+        assert_eq!(route("/", &[]), None);
     }
 
     #[test]

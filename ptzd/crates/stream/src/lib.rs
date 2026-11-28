@@ -1,7 +1,6 @@
-//! Low-latency detect stream straight from Reolink's encoder ring
-//! (docs/stream.md). One reader thread follows the ring read-only and hands
-//! each finished frame to the sinks: UDP push and/or HTTP pull, both raw
-//! Annex-B H.264.
+//! Low-latency streams straight from Reolink's encoder rings
+//! (docs/stream.md). One reader thread per ring follows it read-only and
+//! hands each finished frame to the HTTP clients: raw Annex-B or MPEG-TS.
 #![deny(unsafe_code)]
 pub mod bcmedia;
 pub mod ring;
@@ -10,26 +9,29 @@ pub mod ring;
 #[allow(unsafe_code)]
 pub mod shm;
 mod sink;
+pub mod ts;
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::time::Duration;
 
-pub use sink::{basic_credentials, Hub};
+pub use sink::{basic_credentials, route, Format, Hub};
+
+/// Ring keys checked on the camera (docs/stream.md §2): the header
+/// segment key of each stream; the first one is also served at `/`.
+pub const DEFAULT_RINGS: [(&str, i32); 4] = [("sub", 0x11), ("main", 0x10), ("tele_main", 0x1f), ("tele_sub", 0x20)];
 
 #[derive(Clone, Debug)]
 pub struct StreamConfig {
-    /// Header segment key; 0x11 = wide sub stream.
-    pub shm_key: i32,
+    /// (path name, header segment key).
+    pub rings: Vec<(String, i32)>,
+    /// Ring poll interval while a client is connected.
     pub poll: Duration,
-    /// UDP push targets.
-    pub udp: Vec<SocketAddr>,
-    /// UDP payload per datagram.
-    pub udp_chunk: usize,
     pub bind: IpAddr,
     /// HTTP pull port; 0 = off.
     pub port: u16,
     /// Require Basic auth (camera accounts) on the HTTP port.
     pub auth: bool,
+    /// Clients per ring.
     pub max_clients: usize,
     /// Reattach when the ring shows no new record this long.
     pub stall: Duration,
@@ -38,10 +40,8 @@ pub struct StreamConfig {
 impl Default for StreamConfig {
     fn default() -> Self {
         Self {
-            shm_key: 0x11,
+            rings: DEFAULT_RINGS.iter().map(|(n, k)| (n.to_string(), *k)).collect(),
             poll: Duration::from_millis(1),
-            udp: vec![],
-            udp_chunk: 1400,
             bind: IpAddr::from([0, 0, 0, 0]),
             port: 0,
             auth: true,
@@ -53,7 +53,7 @@ impl Default for StreamConfig {
 
 impl StreamConfig {
     pub fn enabled(&self) -> bool {
-        self.port != 0 || !self.udp.is_empty()
+        self.port != 0 && !self.rings.is_empty()
     }
 }
 

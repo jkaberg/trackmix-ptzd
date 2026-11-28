@@ -19,7 +19,7 @@ TrackMix pan/tilt motors through `/dev/lens_zfi`. Status: `docs/design.md` §1.
 | `crates/motion` | state machine, limits, presets, persistence |
 | `crates/onvif` | HTTP, SOAP, WS-UsernameToken, device/media/ptz services |
 | `crates/reolink` | localhost Reolink API, login passthrough, self-movers, cfg files |
-| `crates/stream` | read-only encoder ring tap, raw H.264 over HTTP/UDP (`docs/stream.md`) |
+| `crates/stream` | read-only encoder ring tap, raw or MPEG-TS over HTTP (`docs/stream.md`) |
 | `src` | `ptzd` binary: config, run, control socket, log |
 | `runit` | service scripts, installed by the image as `/etc/ptzd/*` |
 | `tests` | end-to-end tests with the real ONVIF library |

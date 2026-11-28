@@ -137,12 +137,12 @@ Frigate -- SOAP over HTTP :8899 --> ptzd
   reolink   localhost Reolink API: login, self-movers off, pan limits
   motion    the only owner of the fd: command queue, state machine, limits
   hw        /dev/lens_zfi ioctls (LensZfiFd), Guarded checks, KernelSim for tests
-  stream    read-only tap of the encoder ring -> raw H.264 over HTTP :8557 / UDP
+  stream    read-only tap of the encoder rings -> raw or MPEG-TS over HTTP :8557
   core      shared types and traits
 ```
 
 `stream` is independent of the motion path. It shares only the authenticator,
-and it is off unless `stream_port` or `stream_udp` is set (docs/stream.md).
+and it is off unless `stream_port` is set (docs/stream.md).
 
 ### 4.1 `hw`
 
@@ -412,9 +412,9 @@ errors. A missing file means all defaults (`ptzd/src/conf.rs` is authoritative).
 | `move_slack`, `move_margin_secs` | 3, 2 | T5 |
 | `persist_debounce_secs` | accepted, ignored | |
 | `stream_port`, `stream_bind` | 0 (off), 0.0.0.0 | docs/stream.md |
-| `stream_udp`, `stream_udp_chunk` | off, 1400 | unverified end to end |
-| `stream_auth`, `stream_max_clients` | true, 4 | |
-| `stream_shm_key`, `stream_poll_us` | 0x11 (wide sub), 1000 | docs/stream.md §2 |
+| `stream_auth`, `stream_max_clients` (per ring) | true, 4 | |
+| `stream_rings` (`name=key,...`; first also at `/`) | `sub=0x11,main=0x10,tele_main=0x1f,tele_sub=0x20` | docs/stream.md §2 |
+| `stream_poll_us` | 1000 | |
 | `mock_*` | only with `--mock` | |
 
 ## 11. Known limits
