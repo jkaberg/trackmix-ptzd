@@ -164,7 +164,7 @@ control.
 Tilt moves of 0.3 FOV. Each pipeline reads the stream at the same time as
 the others. The bench marks a frame as moving when its phase-correlation
 shift against the previous frame is above 0.25 px, and times the frame as it
-leaves ffmpeg (`latbench.py`).
+leaves ffmpeg.
 
 | Detect path | Start lag | Motor stop to last moving frame (median / max) |
 |---|---|---|
@@ -189,7 +189,7 @@ leaves ffmpeg (`latbench.py`).
 - **Not yet measured:** day light, and a full day of soak.
 
 MPEG-TS against raw, same ring, read at the same time and matched frame by
-frame on decoded content (`tsdelay.py`, 30 s each, after the move):
+frame on decoded content, 30 s each:
 
 | Ring | Frames matched | TS minus raw, median | p90 | max |
 |---|---|---|---|---|
