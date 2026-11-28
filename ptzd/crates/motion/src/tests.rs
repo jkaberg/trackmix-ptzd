@@ -422,6 +422,35 @@ fn hw_margin_clamps() {
 }
 
 #[test]
+fn pan_at_limit_keeps_the_point_on_the_centre_row() {
+    // Head at the left limit, 30 deg down. The pan cannot happen, so the tilt
+    // must centre the point vertically as seen without that pan. Expected
+    // values from an independent ray model (Python): pitch T with
+    // tan T = vert / horiz of the point's direction, not refit_tilt().
+    let mut h = mk("lim_tilt", true, [1000, 171]).homed();
+    *h.rl.lim.lock().unwrap() = PanLimits { left: Some(1000), right: Some(2000) };
+    // pure pan into the limit: no tilt at all (aim() alone tilted 37 steps)
+    h.m.relative_move(Lens::Wide, -0.5, 0.0, Some(1.0)).unwrap();
+    h.settle();
+    assert_eq!(h.dev.pos(), [1000, 171]);
+    // pan left and down (the 11-27 arrival request): tilt goes down
+    h.m.relative_move(Lens::Wide, -0.68, -0.14, Some(1.0)).unwrap();
+    h.settle();
+    assert_eq!(h.dev.pos(), [1000, 116]);
+}
+
+#[test]
+fn pan_partly_at_limit_and_up() {
+    // Same model from tilt 300 (about 18.6 deg down), pan 0.68 left of
+    // which nothing is left, point 9 deg up: tilt 300 -> 418.
+    let mut h = mk("lim_tilt2", true, [1000, 300]).homed();
+    *h.rl.lim.lock().unwrap() = PanLimits { left: Some(1000), right: Some(2000) };
+    h.m.relative_move(Lens::Wide, -0.68, 0.3, Some(1.0)).unwrap();
+    h.settle();
+    assert_eq!(h.dev.pos(), [1000, 418]);
+}
+
+#[test]
 fn reolink_limits_clamp_and_reread_each_move() {
     let mut h = mk("rl", true, [1353, 512]).homed();
     *h.rl.lim.lock().unwrap() = PanLimits { left: Some(500), right: Some(2000) };

@@ -11,7 +11,7 @@ use ptzd_core::{Axis, MotorDev, RawSpeed, ReolinkState};
 use crate::clock::Clock;
 use crate::config::MotionConfig;
 use crate::store::{Store, StoredPreset};
-use crate::{aim, clamp_to, from_generic, ix, sgn, usable, Range, Shared, EXPECT_INFO};
+use crate::{aim, clamp_to, from_generic, ix, refit_tilt, sgn, usable, Range, Shared, EXPECT_INFO};
 
 /// errno EBUSY (hw doc §2: INIT_POS/AUTOTEST need idle, -16).
 const EBUSY: i32 = 16;
@@ -358,13 +358,18 @@ impl Core {
                 let c = &self.cfg;
                 let (sp, st) = (sgn(c.pan_reversed), sgn(c.tilt_reversed));
                 let depression = -st * (cur[1] as f64 - c.tilt_level_step) / c.tilt_steps_per_deg;
-                let (pan, tilt) = aim(right, up, depression.clamp(-90.0, 90.0));
+                let depression = depression.clamp(-90.0, 90.0);
+                let (pan, mut tilt) = aim(right, up, depression);
                 let dp = pan * c.pan_steps_per_deg * sp;
+                let tp = clamp_to(cur[0] as f64 + dp.round(), r[0]);
+                if (tp as f64 - (cur[0] as f64 + dp.round())).abs() >= 1.0 {
+                    // The pan stops at a limit, so aim()'s tilt (which assumes
+                    // the full pan) would move the point off the centre row.
+                    let done = (tp as f64 - cur[0] as f64) * sp / c.pan_steps_per_deg;
+                    tilt = refit_tilt(tilt - depression, pan - done, depression);
+                }
                 let dt = tilt * c.tilt_steps_per_deg * st;
-                [
-                    Some(clamp_to(cur[0] as f64 + dp.round(), r[0])),
-                    Some(clamp_to(cur[1] as f64 + dt.round(), r[1])),
-                ]
+                [Some(tp), Some(clamp_to(cur[1] as f64 + dt.round(), r[1]))]
             }
             Kind::Abs { pan, tilt } => [
                 // reversed flags are applied by the generic mapping in lib

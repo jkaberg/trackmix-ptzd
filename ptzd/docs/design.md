@@ -169,6 +169,13 @@ for vertical-only moves. Tele, x only: 0 to 5 %.
 Pan does not wrap. The clamp is the soft window (§4.3) intersected with the app's
 pan limits (D4). Speed < 0.99 uses `mid_speed`, otherwise `fast_speed`.
 
+`aim`'s tilt assumes the whole pan happens. When the pan clamps at a limit, the
+tilt is recomputed for the pan left undone (`short`), so the point still lands on
+the centre row: `tilt = atan(tan(elev) / cos(short))`, with `elev` the point's
+elevation from `aim`. Without this, a pure pan into the limit tilted the head by
+up to 158 steps (about 14 degrees), and a down request could tilt up (measured
+2026-11-28).
+
 ### 4.3 Motion state machine
 
 - **No live retarget** (review B1). A new request during ptzd's own move: STOP,
@@ -404,7 +411,8 @@ errors. A missing file means all defaults (`ptzd/src/conf.rs` is authoritative).
 
 - Frigate autotracking cannot use zoom on the TrackMix: zoom moves only the tele
   lens, tracking runs on the fixed wide lens. Set `zooming: disabled`.
-- At the pan limits the subject cannot be centred, by design.
+- At the pan limits the subject cannot be centred horizontally, by design; the
+  tilt still centres it vertically.
 
 - Reolink side, not ptzd: `SetEnc` on channel 1 (tele) rejects every GOP change
   (rspCode -4). HTTPS-FLV serves `channel0_main`, `channel0_sub`,

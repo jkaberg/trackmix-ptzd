@@ -325,6 +325,17 @@ pub(crate) fn aim(right: f64, up: f64, depression: f64) -> (f64, f64) {
     (pan.to_degrees(), tilt.to_degrees() + depression)
 }
 
+/// Tilt (degrees up) that puts a point at world elevation `elev` on the image
+/// centre row when the pan stops `short` degrees before facing it, seen from
+/// `depression`. Head pitch T with the point `short` off to the side puts it
+/// on the centre row when tan T = tan(elev) / cos(short); short = 0 gives
+/// aim()'s tilt.
+pub(crate) fn refit_tilt(elev: f64, short: f64, depression: f64) -> f64 {
+    let e = elev.clamp(-89.0, 89.0).to_radians();
+    let c = short.to_radians().cos().max(0.1);
+    (e.tan() / c).atan().to_degrees() + depression
+}
+
 impl PtzControl for Motion {
     fn relative_move(&self, lens: Lens, x: f32, y: f32, speed: Option<f32>) -> Result<(), PtzError> {
         check_unit("x", x)?;
