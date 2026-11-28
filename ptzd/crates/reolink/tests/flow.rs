@@ -185,9 +185,11 @@ fn pattern_stays_file_derived() {
 // ---- review 1 R6: cached logins survive a bad-password flood, accounting is atomic
 
 #[test]
-fn cached_login_survives_bad_password_flood_and_ttl_refreshes() {
+fn cached_login_survives_bad_password_flood_and_outlives_the_lease() {
     let cam = MockCamera::start("127.0.0.1:0", "admin", "pw1").unwrap();
-    let cfg = AuthConfig { cache_ttl: Duration::from_millis(600), ..AuthConfig::default() };
+    // a token lease shorter than the TTL does not end the cache entry
+    cam.set_lease(1);
+    let cfg = AuthConfig { cache_ttl: Duration::from_millis(3000), ..AuthConfig::default() };
     let auth = ReolinkAuth::new(api(&cam), None, cfg);
     assert_eq!(auth.check("admin", "pw1"), AuthResult::Ok);
     for _ in 0..10 {
@@ -196,12 +198,54 @@ fn cached_login_survives_bad_password_flood_and_ttl_refreshes() {
     // user and global are blocked now, but the cached pair still passes
     assert_eq!(auth.check("admin", "wrong"), AuthResult::Unavailable);
     assert_eq!(auth.check("admin", "pw1"), AuthResult::Ok);
-    // each use refreshes the TTL: 4 x 300 ms > 600 ms, still no new Login
-    for _ in 0..4 {
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(auth.check("admin", "pw1"), AuthResult::Ok);
-    }
+    // past the 1 s lease, inside the TTL (before renewal): still no new Login
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(auth.check("admin", "pw1"), AuthResult::Ok);
     assert_eq!(cam.login_count(), 1);
+}
+
+#[test]
+fn unused_cache_entry_ends_at_ttl() {
+    let cam = MockCamera::start("127.0.0.1:0", "admin", "pw1").unwrap();
+    let cfg = AuthConfig { cache_ttl: Duration::from_millis(300), ..AuthConfig::default() };
+    let auth = ReolinkAuth::new(api(&cam), None, cfg);
+    assert_eq!(auth.check("admin", "pw1"), AuthResult::Ok);
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(auth.check("admin", "pw1"), AuthResult::Ok);
+    assert_eq!(cam.login_count(), 2);
+}
+
+#[test]
+fn used_cache_entry_renews_in_the_background() {
+    let cam = MockCamera::start("127.0.0.1:0", "admin", "pw1").unwrap();
+    let cfg = AuthConfig { cache_ttl: Duration::from_millis(1000), ..AuthConfig::default() };
+    let auth = ReolinkAuth::new(api(&cam), None, cfg);
+    assert_eq!(auth.check("admin", "pw1"), AuthResult::Ok);
+    // past half the TTL: the hit answers and a renewal Login follows
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(auth.check("admin", "pw1"), AuthResult::Ok);
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(cam.login_count(), 2);
+    // past the first entry's end, served by the renewed one without a Login
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(auth.check("admin", "pw1"), AuthResult::Ok);
+    assert_eq!(cam.login_count(), 2);
+    assert_eq!(cam.live_tokens(), 0);
+}
+
+#[test]
+fn renewal_refused_drops_the_cached_password() {
+    let cam = MockCamera::start("127.0.0.1:0", "admin", "pw1").unwrap();
+    let cfg = AuthConfig { cache_ttl: Duration::from_millis(400), ..AuthConfig::default() };
+    let auth = ReolinkAuth::new(api(&cam), None, cfg);
+    assert_eq!(auth.check("admin", "pw1"), AuthResult::Ok);
+    cam.set_password("pw2");
+    std::thread::sleep(Duration::from_millis(250));
+    // still cached: answers, and the renewal finds the password changed
+    assert_eq!(auth.check("admin", "pw1"), AuthResult::Ok);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(auth.check("admin", "pw1"), AuthResult::BadCredentials);
+    assert_eq!(auth.check("admin", "pw2"), AuthResult::Ok);
 }
 
 #[test]

@@ -357,7 +357,9 @@ opt-level z, LTO, one codegen unit, panic abort, stripped; under 1.5 MB.
 `client.py:321`). ptzd accepts a request when a Reolink `Login` with those
 credentials succeeds on localhost. Credentials and the one live session token
 stay in RAM; nothing is stored. Failures are rate-limited per user and globally,
-and cached logins survive a flood of bad ones. PasswordDigest gets a Fault that
+and cached logins survive a flood of bad ones. A Login takes 0.5 to 0.9 s, so a
+cached pair answers at once, and from half its TTL a hit also renews it with a
+background Login; a renewal the camera refuses drops the pair. PasswordDigest gets a Fault that
 names `tls_insecure: true`. The password crosses the LAN in clear, so this assumes
 a trusted network. ptzd never reads the camera's account storage.
 
@@ -380,7 +382,7 @@ errors. A missing file means all defaults (`ptzd/src/conf.rs` is authoritative).
 | `ptz_cfg`, `ai_cfg` | /mnt/para/0_ptz.cfg, /mnt/para/ai.cfg | |
 | `reolink_recheck_secs`, `reolink_stale_secs` | 600, 1800 | |
 | `reolink_default_lease_secs`, `reolink_http_timeout_secs` | 3600, 5 | T9 |
-| `auth_cache_ttl_secs` | 300 | |
+| `auth_cache_ttl_secs` | 604800 (7 days) | Counted from the Login that proved the password; a Login costs 0.5-0.9 s on a move request |
 | `auth_user_fail_limit`, `auth_global_fail_limit` | 3, 6 | |
 | `auth_backoff_base_secs`, `auth_backoff_max_secs` | 30, 900 | |
 | `onvif_bind`, `onvif_port` | 0.0.0.0, 8899 | T11 |

@@ -124,6 +124,9 @@ impl MockCamera {
         m.limit_l = left;
         m.limit_r = right;
     }
+    pub fn set_password(&self, password: &str) {
+        lock(&self.m).password = password.into();
+    }
     pub fn set_lease(&self, secs: u64) {
         lock(&self.m).lease = secs;
     }
