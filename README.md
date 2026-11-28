@@ -93,41 +93,51 @@ for ptzd, `/tmp/log/ptzd/current`. IPv4 only, no SFTP or forwarding: copy files 
 
 ## Frigate settings
 
-These settings gave the best balance of tracking latency and load on Frigate 0.18.3
-with an Intel Core i5-9500 and its UHD Graphics 630 iGPU: Quick Sync decoding and
-an OpenVINO YOLOv9-s 320 detector on the iGPU. Other hardware may need other values.
+These settings gave the lowest tracking latency on Frigate 0.18.3 with an Intel
+Core i5-9500, its UHD Graphics 630 iGPU, and an OpenVINO YOLOv9-s 320 detector on
+the iGPU. Detect reads ptzd's stream tap: raw H.264 copied straight out of the
+camera's encoder ring, past Reolink's RTSP and FLV servers
+([ptzd/docs/stream.md](ptzd/docs/stream.md)). Other hardware may need other values.
 
 ```yaml
 go2rtc:
   streams:
-    trackmix:      # wide lens, HEVC 3840x2160, record only
-      - rtsp://{FRIGATE_REOLINK_USER}:{FRIGATE_REOLINK_PASSWORD}@CAMERA:554/Preview_01_main
-    trackmix_sub:  # wide lens, H.264 896x512 at 20 fps, detect
+    trackmix:      # wide lens, HEVC 3840x2160, record only (enhanced FLV, ffmpeg 8)
+      - ffmpeg:https://CAMERA/flv?port=1935&app=bcs&stream=channel0_main.bcs&user={FRIGATE_REOLINK_USER}&password={FRIGATE_REOLINK_PASSWORD}
+    trackmix_sub:  # wide lens, H.264 896x512 at 20 fps, live view
       - ffmpeg:https://CAMERA/flv?port=1935&app=bcs&stream=channel0_sub.bcs&user={FRIGATE_REOLINK_USER}&password={FRIGATE_REOLINK_PASSWORD}
 
 cameras:
   trackmix:
     ffmpeg:
-      hwaccel_args: preset-intel-qsv-h264
+      hwaccel_args: [-hwaccel, none]   # detect decodes on the CPU, record copies
       inputs:
         - path: rtsp://127.0.0.1:8554/trackmix
           input_args: preset-rtsp-restream
           roles: [record]
-        - path: rtsp://127.0.0.1:8554/trackmix_sub
-          # preset-rtsp-restream plus two decoder options; this -bsf:v
-          # replaces the one from the hwaccel preset.
+        - path: http://{FRIGATE_REOLINK_USER}:{FRIGATE_REOLINK_PASSWORD}@CAMERA:8557/
           input_args:
-            - -user_agent
-            - FFmpeg Frigate/0.18.3
-            - -rtsp_transport
-            - tcp
-            - -timeout
-            - "10000000"
-            - -async_depth
+            - -fflags
+            - nobuffer
+            - -flags
+            - low_delay
+            - -probesize
+            - "32"
+            - -analyzeduration
+            - "0"
+            - -reconnect
             - "1"
-            - -bsf:v
-            - dump_extra,h264_metadata=level=20
+            - -reconnect_streamed
+            - "1"
+            - -reconnect_delay_max
+            - "2"
+            - -f
+            - h264
+            - -use_wallclock_as_timestamps
+            - "1"
           roles: [detect]
+      output_args:
+        detect: -vf framestep=2,scale=896:512 -threads 2 -f rawvideo -pix_fmt yuv420p
     detect:
       width: 896
       height: 512
@@ -146,38 +156,49 @@ cameras:
         track: [person, car]
         return_preset: home  # a preset saved on the camera
         timeout: 10
+        # After calibrating, raise index 2 by 0.26 / index 3 so the lead also
+        # covers the image delay (here 0.1635 -> 1.0287).
+        movement_weights: 0.0, 1.0, 1.0287, 0.30050986691705117, 0.29910208295135254, 0
 ```
 
 On the camera, in `/mnt/para/ptzd/ptzd.conf`, then `sv restart /mnt/tmp/sv/ptzd`:
 
 ```
-settle_secs = 1.3
+stream_port = 8557
+settle_secs = 0.45
 ```
 
 | Setting | Why |
 |---|---|
-| Detect on the sub stream over HTTP-FLV | Frigate's recommended Reolink source; same latency as RTSP on this camera |
-| `-async_depth 1`, `h264_metadata=level=20` | The sub stream does not signal its reorder depth, so Quick Sync assumes level 5.1 and holds about 0.9 s of frames. Level 2.0 limits that to one frame; the stream has no B-frames |
-| `preset-intel-qsv-h264` | VAAPI fails on this stream (`Failed to sync surface`) |
-| `fps: 10` | Frigate's frame-rate conversion holds frames. 10 fps delivers them about 0.3 s sooner than 5 fps, for about 10 points more iGPU load under motion |
-| `settle_secs = 1.3` | ptzd reports the head as moving until Frigate's detect frames stop showing the move. Shorter, and Frigate reads moving frames as still ones and overshoots back and forth |
+| Detect from ptzd's stream tap | The motors stop and 0.26 s later (median, 0.33 s max) Frigate has the last moving frame. Over camera RTSP: 0.39 s / 0.46 s. Over HTTP-FLV: 0.65-0.72 s / up to 1.25 s on a stall |
+| `-flags low_delay`, `-probesize 32`, `-f h264`, wall-clock timestamps | The tap is raw H.264 with no container: start at once, no frame-threaded decode delay |
+| `-hwaccel none` | CPU decode of 896x512 costs about 5% of one core and adds 2-3 ms. Quick Sync holds one frame and does not start on the raw stream; VAAPI fails here (`Failed to sync surface`) |
+| `framestep=2` in `output_args.detect` | Replaces Frigate's `fps=10` filter, which holds every frame until the next arrives: 40 ms sooner at the median |
+| `fps: 10` | Every second frame of the 20 fps sub stream |
+| `settle_secs = 0.45` | ptzd reports the head as moving until Frigate's detect frames stop showing the move. The last moving frame arrived at least 137 ms before IDLE over 20 moves. Shorter, and Frigate reads moving frames as still ones and overshoots back and forth |
 | `zooming: disabled` | Zoom moves only the tele lens, so the tracked image never changes size |
 
-Calibrate once before raising `settle_secs`: start Frigate with
-`calibrate_on_startup: true`, which writes `movement_weights` into the config, then
-set it back to `false`. Calibration times moves by ptzd's moving state, which
-`settle_secs` extends.
+Calibrate once: start Frigate with `calibrate_on_startup: true`, which writes
+`movement_weights` into the config, then set it back to `false`. Calibration times
+moves by ptzd's moving state, which `settle_secs` extends.
 
-With these settings a move shows up in Frigate's detect frames about 0.6 to 0.7 s
-after the command; about 0.35 s of that is the camera's own image pipeline. With a
+With these settings a move command reaches IDLE in about 0.75 s, against 1.6 s with
+the FLV detect stream and `settle_secs = 1.3`. About 0.17 s of the remaining image
+delay is the camera's own capture and encode, which ptzd cannot change. With a
 different detect pipeline, `settle_secs` must still exceed the time from the motors
 stopping to the last moving frame reaching Frigate.
+
+> [!NOTE]
+> The stream port takes the camera's own accounts (HTTP Basic, checked like ONVIF)
+> and sends H.264 in the clear, like the camera's RTSP. ptzd also has a UDP push
+> (`stream_udp`), off by default; it is unverified end to end.
 
 ## Documentation
 
 - [firmware/README.md](firmware/README.md): build, verify, flash, recover
 - [firmware/docs/ssh.md](firmware/docs/ssh.md): SSH requirements, state, troubleshooting
 - [ptzd/README.md](ptzd/README.md) and [ptzd/docs/design.md](ptzd/docs/design.md): the daemon and its on-camera tests
+- [ptzd/docs/stream.md](ptzd/docs/stream.md): the low-latency detect stream tap, the encoder ring and the latency measurements
 - [research/](research/): firmware format and update paths, motor hardware, and a
   postmortem of a brick caused by an earlier image (fixed before 5433)
 
