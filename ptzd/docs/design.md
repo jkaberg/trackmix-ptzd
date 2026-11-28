@@ -11,13 +11,14 @@ that settles it.
 
 ## 1. Status
 
-- Installed over SSH as `/usr/sbin/ptzd` (sha256 `70cc4679...`), started at boot
-  by the image's hook (`S99_zz_ptzd`, runsv). Verified:
+- Installed over SSH as `/usr/sbin/ptzd` (sha256 `13f23c14...`, built from this
+  tree with the stream tap, docs/stream.md), started at boot by the image's hook (`S99_zz_ptzd`, runsv). Verified:
   Frigate PTZ control, Reolink app pan limits and presets, survives a reboot, no
   API session leak over 3 restarts. Whether the 5-minute `starting` failsafe has
   ever fired is not known.
-- Image 5435 carries `70cc4679...` and starts ptzd at boot unless
-  `/mnt/para/ptzd/disabled` exists. Older images: 5433 carried `a3693b1f...` and
+- Image 5435 carries the older `70cc4679...` (no stream tap) and starts ptzd at
+  boot unless `/mnt/para/ptzd/disabled` exists. Flashing it reverts to that
+  build. Older images: 5433 carried `a3693b1f...` and
   started ptzd only with an `enabled` marker; 5434 was never released.
 - On-camera tests: 11 of 16 settled, T7 partly, T8, T13, T15, T16 open. Results
   in §7.1. Built-in defaults (§10) match the measured values.
@@ -427,6 +428,7 @@ errors. A missing file means all defaults (`ptzd/src/conf.rs` is authoritative).
 - Reolink side, not ptzd: `SetEnc` on channel 1 (tele) rejects every GOP change
   (rspCode -4). HTTPS-FLV serves `channel0_main`, `channel0_sub`,
   `autotrack_main` and `autotrack_sub`; `channel1_*` and `ext` are not served.
+  ptzd's stream tap serves the same four streams (docs/stream.md).
 
 - `device` can retarget a running ptzd move; ptzd notices after the fact and stops.
 - After a crash the finish script STOPs both axes, including an app move in

@@ -5,8 +5,10 @@ TrackMix pan/tilt motors through `/dev/lens_zfi`. Status: `docs/design.md` §1.
 
 - `docs/design.md`: design, operation, on-camera tests T1 to T16, config keys,
   and what the finding ids in comments mean. "plan §N" in comments.
-- `docs/stream.md`: the detect stream tap, the encoder ring format and the
-  latency measurements behind it.
+- `docs/stream.md`: the stream tap (every encoder ring, raw or MPEG-TS), the
+  ring format and the latency measurements behind it.
+- `docs/frigate.md`: Frigate config for autotracking and the streams, with the
+  reason for each setting.
 - `../research/ptzd-hardware.md`: driver and firmware facts, tagged C or U, with
   addresses. "hw doc" in comments, hazards H1 to H11.
 
