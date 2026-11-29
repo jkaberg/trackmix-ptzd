@@ -4,8 +4,8 @@ ptzd copies the camera's streams straight out of the encoder's shared-memory
 rings and serves them over HTTP, as raw H.264/H.265 or as MPEG-TS with the
 AAC audio. It skips Reolink's RTSP and FLV servers, where most of the delay
 was. Frigate's detector sees a move end about 0.26 s after the motors stop,
-against 0.65-0.72 s over FLV. That let `settle_secs` drop from 1.3 to 0.45,
-so every autotracking move cycle is about 0.85 s shorter.
+against 0.65-0.72 s over FLV. That let `settle_secs` drop from 1.3 to 0.40,
+so every autotracking move cycle is about 0.9 s shorter.
 
 | Path | Ring | Stream |
 |---|---|---|
@@ -67,7 +67,7 @@ Reolink's servers, and the tap replaces that part.
 
 ## 3. Design
 
-One reader thread per ring polls its write offset every 1 ms
+One reader thread per ring polls its write offset every 5 ms
 (`stream_poll_us`) while the ring has a client, and every 20 ms while it has
 none. Idle rings stay attached, so codec and audio are known before the
 first TS client arrives. Each finished record is copied out of the ring and
@@ -133,6 +133,18 @@ The stream code never unwraps and never indexes without a bounds check. The
 release profile is `panic = "abort"`, so a panic there would also stop motor
 control.
 
+Poll interval against ptzd's CPU, three clients, 30 s each (2026-11-29):
+
+| `stream_poll_us` | ptzd, share of one core | Added delay, average / max |
+|---|---|---|
+| 1000 | 12.8% | 0.5 / 1 ms |
+| 2000 | 10.2% | 1 / 2 ms |
+| **5000 (default)** | **8.3%** | **2.5 / 5 ms** |
+| 10000 | 7.2% | 5 / 10 ms |
+
+Most of the cost at 1 ms is wakeups (kernel time); the rest is copying and
+`send()`. 5 ms costs about 1% of the 0.3 s image delay.
+
 ### Why this shape (steelman)
 
 - **No UDP.** The host side of the TCP path is measured below at about
@@ -188,6 +200,32 @@ leaves ffmpeg.
     settle would take about 1.6 s.
 - **Not yet measured:** day light, and a full day of soak.
 
+### 2026-11-29 (night): 20 fps detect and `settle_secs = 0.40`
+
+Same bench, 30 moves per run, both pipelines read at the same time:
+
+| Detect | Last frame shifted >0.25 px | >1 px | >4 px |
+|---|---|---|---|
+| `framestep=2`, 10 fps (live) | 262 / 326 ms | 259 / 299 ms | 177 / 258 ms |
+| All frames, 20 fps, `-vf scale` override | 241 / 276 ms | 232 / 276 ms | 149 / 225 ms |
+| Frigate's own `fps=20` filter | 281 / 342 ms | | |
+
+20 fps is 20 ms sooner at the median and 50 ms at the worst, but Frigate is
+not faster with it. While the head moves, Frigate's detect loop needs about
+65 ms a frame (detection on the tracked object plus its motion estimator,
+from its debug log). At 20 fps a frame comes every 50 ms, so the queue grows
+during every move, and the loop has twice the detector work. 10 fps stays.
+
+Frigate takes the newest frame its detect loop has dequeued as the end of the
+move (`stop_time`). A moving frame that is still queued when ptzd reports
+IDLE is read as a still one. So `settle_secs` must exceed the last moving
+frame plus about one frame of processing: 0.30 s + 0.065 s here. With
+`settle_secs = 0.40` (40 moves, `stream_poll_us = 5000`):
+
+- The last frame shifted by more than 1 px reached ffmpeg at least 113 ms
+  before IDLE (147 ms median); for 0.25 px, at least 70 ms.
+- From the move command to IDLE: 700 ms median (754 ms with 0.45).
+
 MPEG-TS against raw, same ring, read at the same time and matched frame by
 frame on decoded content, 30 s each:
 
@@ -200,7 +238,7 @@ The main tail is two software 4K HEVC decoders sharing the bench host, plus
 the unbounded I-frame PES (§3) once a GOP. go2rtc 1.9.14 reads all four `.ts`
 paths with HTTP Basic in the URL: codecs and AAC detected, 8 s captures
 decode with no errors. ptzd uses 6.8% of the camera's CPU while serving
-detect, the main and both tele streams.
+detect, the main and both tele streams (1 ms poll; see §3 for 5 ms).
 
 ## 5. Frigate side
 

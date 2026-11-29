@@ -26,6 +26,50 @@ the empty `/root` directory.
 > Only for board `IPC_529SD78MP` (TrackMix PoE). Prepare the SD card before
 > flashing. If anything goes wrong, use the SD card recovery (Option 2).
 
+## Requirements
+
+ptzd is built for one setup: **Frigate is the only client of the camera.**
+Frigate moves the head through ptzd's ONVIF service and reads every stream
+from ptzd's stream tap. Anything else that moves the head or pulls streams
+works against it.
+
+- **Reolink's own movers off**, in the Reolink app or web UI: auto-tracking,
+  guard position return, patrol and pattern. ptzd turns off the first three
+  at startup and every 10 minutes. It cannot turn off a pattern, so it refuses
+  every move while one is on. Anything that turns auto-tracking back on, such
+  as an auto-tracking switch in a home automation integration, fights ptzd
+  until its next check.
+- **No other PTZ control while Frigate tracks.** Moves from the Reolink app,
+  an NVR or a home automation integration still reach the motors: ptzd
+  refuses Frigate's moves while another one runs, and Frigate's tracker does
+  not know the head moved.
+- **Pan limits and the home preset** are set in the Reolink app, before
+  Frigate is calibrated. ptzd keeps every move inside the app's pan limits;
+  restart ptzd (`sv restart /mnt/tmp/sv/ptzd`) after changing them.
+- **Other viewers through Frigate's go2rtc**, not from the camera. ptzd
+  serves at most 4 clients per stream, and Reolink's own RTSP and FLV
+  servers add CPU load on the camera.
+- **Frigate calibrated on this setup** (`calibrate_on_startup` once), and
+  again after a change to `settle_secs` or the detect stream:
+  [ptzd/docs/frigate.md](ptzd/docs/frigate.md#calibration).
+
+## Accounts
+
+ptzd has no users of its own. The ONVIF service (port 8899) and the stream tap
+(port 8557) accept the camera's own accounts: the same user name and password
+as the camera's web UI and the Reolink app. ptzd checks a login by logging in
+to the camera's API on localhost and keeps a successful one in RAM only.
+
+- Use the camera account in Frigate's `onvif:` block and stream URLs. Frigate
+  needs `tls_insecure: true` so that it sends the password as PasswordText,
+  which ptzd needs.
+- A login is cached for up to 7 days. After changing or deleting a camera
+  account, run `sv restart /mnt/tmp/sv/ptzd` so the old password stops
+  working at once.
+- Both ports are plain HTTP and carry the password in the clear: trusted
+  network only.
+- The SSH root password is separate and set with `sshctl passwd` (below).
+
 ## Installation
 
 Reolink's firmware is not included. Download stock 5428 as described in
@@ -105,10 +149,15 @@ for ptzd, `/tmp/log/ptzd/current`. IPv4 only, no SFTP or forwarding: copy files 
 
 ## Frigate
 
-Set `stream_port = 8557` and `settle_secs = 0.45` in `/mnt/para/ptzd/ptzd.conf`,
-then point Frigate's ONVIF block at port 8899 and its streams at the tap. The
-full config, why each setting is there, and calibration:
-[ptzd/docs/frigate.md](ptzd/docs/frigate.md).
+Point Frigate's ONVIF block at port 8899 and its streams at the tap on port
+8557. ptzd's defaults (stream tap on, `settle_secs = 0.40`) fit the config in
+[ptzd/docs/frigate.md](ptzd/docs/frigate.md), which also explains each setting
+and calibration.
+
+> [!IMPORTANT]
+> `settle_secs` depends on the detect stream and the Frigate host. With a
+> different detect pipeline, test it and set it in `/mnt/para/ptzd/ptzd.conf`:
+> [ptzd/docs/frigate.md](ptzd/docs/frigate.md#settle_secs-on-another-setup).
 
 ## Documentation
 

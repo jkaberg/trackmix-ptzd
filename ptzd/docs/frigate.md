@@ -71,18 +71,16 @@ cameras:
         return_preset: home  # a preset saved on the camera
         timeout: 10
         # Written by calibration (below); these are one camera's values.
-        movement_weights: 0.0, 1.0, 0.1698, 0.5667, 0.3758, 0
+        movement_weights: 0.0, 1.0, 0.1597, 0.5219, 0.3684, 0
 ```
 
 The tele lens has its own rings: `/tele_main.ts` (HEVC 1920x1080) and
 `/tele_sub.ts` (H.264 896x512).
 
-On the camera, in `/mnt/para/ptzd/ptzd.conf`, then `sv restart /mnt/tmp/sv/ptzd`:
-
-```
-stream_port = 8557
-settle_secs = 0.45
-```
+ptzd's defaults fit this config: the stream tap on port 8557 and
+`settle_secs = 0.40`. Nothing needs setting on the camera. `settle_secs` is
+tied to the detect pipeline and the Frigate host; on a different setup,
+check it as in [settle_secs on another setup](#settle_secs-on-another-setup).
 
 ## Why
 
@@ -93,8 +91,8 @@ settle_secs = 0.45
 | `-flags low_delay`, `-probesize 32`, `-f h264`, wall-clock timestamps | The raw path has no container: start at once, no frame-threaded decode delay |
 | `-hwaccel none` | CPU decode of 896x512 costs about 5% of one core and adds 2-3 ms. Quick Sync holds one frame and does not start on the raw stream; VAAPI fails here (`Failed to sync surface`) |
 | `framestep=2` in `output_args.detect` | Replaces Frigate's `fps=10` filter, which holds every frame until the next arrives: 40 ms sooner at the median |
-| `fps: 10` | Every second frame of the 20 fps sub stream |
-| `settle_secs = 0.45` | ptzd reports the head as moving until Frigate's detect frames stop showing the move: 0.45 s against 0.334 s worst case over 52 moves. Shorter, and Frigate reads moving frames as still ones and overshoots back and forth |
+| `fps: 10` | Every second frame of the 20 fps sub stream. 20 fps reaches ffmpeg 20-50 ms sooner, but Frigate's detect loop needs about 65 ms a frame while the head moves, so it falls behind, and the detector does twice the work ([stream.md](stream.md) §4) |
+| `settle_secs = 0.40` (default) | ptzd reports the head as moving until Frigate's detect frames stop showing the move. Frigate treats every frame after IDLE as still: a moving one read as still makes it overshoot and swing back and forth. Here the last frame shifted by more than 1 px arrives 0.30 s after the motors stop at worst, and Frigate needs about 65 ms more to dequeue it |
 | `zooming: disabled` | Zoom moves only the tele lens, so the tracked image never changes size |
 
 ## Calibration
@@ -105,12 +103,30 @@ times moves by ptzd's moving state, which `settle_secs` extends, so
 calibrate again after changing `settle_secs` or the detect pipeline. Frigate's
 docs advise against editing the weights by hand.
 
-Over 20 moves with these settings, the move command reached IDLE in 754 ms
+Over 40 moves with these settings, the move command reached IDLE in 700 ms
 at the median, against about 1.6 s with the FLV detect stream and
 `settle_secs = 1.3`. About 0.17 s of the remaining image delay is the
-camera's own capture and encode, which ptzd cannot change. With a different
-detect pipeline, `settle_secs` must still exceed the time from the motors
-stopping to the last moving frame reaching Frigate.
+camera's own capture and encode, which ptzd cannot change.
 
 The stream port takes the camera's own accounts (HTTP Basic, checked like
 ONVIF) and sends video in the clear, like the camera's RTSP.
+
+## settle_secs on another setup
+
+`settle_secs` must exceed the time from the motors stopping to the last
+moving frame reaching Frigate's detect loop, plus one frame of Frigate's
+processing. A different detect stream (camera RTSP or FLV instead of the
+tap), another decoder, fps or detector, or a slower Frigate host changes
+that time. 0.40 s is right only for the config above.
+
+To check it:
+
+1. Calibrate (above), then walk slowly across the frame. If the head swings
+   past the subject and back, or keeps correcting a subject that has
+   stopped, `settle_secs` is too short.
+2. Raise it by 0.05 in `/mnt/para/ptzd/ptzd.conf`, run
+   `sv restart /mnt/tmp/sv/ptzd`, calibrate again and repeat.
+
+A value that is too long costs time on every move but does not cause
+hunting. Starting points: 0.40 for the stream tap as above, 0.55 for camera
+RTSP, 1.3 for FLV (measured: [stream.md](stream.md) §4).
