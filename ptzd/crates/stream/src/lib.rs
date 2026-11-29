@@ -24,7 +24,8 @@ pub const DEFAULT_RINGS: [(&str, i32); 4] = [("sub", 0x11), ("main", 0x10), ("te
 pub struct StreamConfig {
     /// (path name, header segment key).
     pub rings: Vec<(String, i32)>,
-    /// Ring poll interval while a client is connected.
+    /// Ring poll interval while a client is connected. 5 ms: 8.3% of one
+    /// core with four clients against 12.8% at 1 ms, +2.5 ms on average.
     pub poll: Duration,
     pub bind: IpAddr,
     /// HTTP pull port; 0 = off.
@@ -41,9 +42,9 @@ impl Default for StreamConfig {
     fn default() -> Self {
         Self {
             rings: DEFAULT_RINGS.iter().map(|(n, k)| (n.to_string(), *k)).collect(),
-            poll: Duration::from_millis(1),
+            poll: Duration::from_millis(5),
             bind: IpAddr::from([0, 0, 0, 0]),
-            port: 0,
+            port: 8557,
             auth: true,
             max_clients: 4,
             stall: Duration::from_secs(5),

@@ -46,8 +46,10 @@ pub struct MotionConfig {
     /// Unused since W3 (position is saved only at shutdown); kept so
     /// callers still compile.
     pub persist_debounce: Duration,
-    /// MOVING stays on this long after both axes go idle.
-    // UNPROVEN (T5): mechanical settle; also keeps the Frigate fit intercept >= 0.1 s
+    /// MOVING stays on this long after both axes go idle, so that Frigate
+    /// sees no moving frame after IDLE. Measured on the stream tap at 10 fps
+    /// detect: last frame shifted >1 px 0.30 s after the motors stop, plus
+    /// about 65 ms for Frigate to dequeue it (docs/frigate.md).
     pub settle: Duration,
     /// Per speed class (<=15, 16..31, 32..47, >=48): nominal steps/s, one
     /// step per 1.4 ms timer tick divided by the plan §2.2 dividers 8/4/2/1
@@ -107,7 +109,7 @@ impl MotionConfig {
             poll: Duration::from_millis(10),
             idle_tick: Duration::from_millis(500),
             persist_debounce: Duration::from_secs(5),
-            settle: Duration::from_millis(150),
+            settle: Duration::from_millis(400),
             step_rates: [1e9 / 1.4e6 / 8.0, 1e9 / 1.4e6 / 4.0, 1e9 / 1.4e6 / 2.0, 1e9 / 1.4e6],
             move_slack: 3.0,
             move_margin: Duration::from_secs(2),

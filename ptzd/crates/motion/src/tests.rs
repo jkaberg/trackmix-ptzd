@@ -519,8 +519,8 @@ fn dwell_150ms_after_acceptance() {
     assert!(h.m.status().moving, "moving from acceptance");
     h.run(140);
     assert!(h.m.status().moving, "still inside dwell");
-    // idle after ~4 ms, plus the 150 ms settle
-    h.run(60);
+    // idle after ~4 ms, plus the 400 ms settle
+    h.run(280);
     assert!(!h.m.status().moving);
     // long move: moving until idle even though dwell is over
     h.m.relative_move(Lens::Wide, 1.0, 0.0, None).unwrap(); // 390 ms

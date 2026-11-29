@@ -447,7 +447,7 @@ def main():
         step("d3 ready", s.wait_ready, 30, timeout=40)
         step("device boot", device_boot, s, timeout=5)
         step("two clients", two_clients, s, timeout=40)
-        step("calibration d3", calibration, s, timeout=60)
+        step("calibration d3", calibration, s, timeout=120)  # ~61 s with settle 0.40
         s.term()
 
         # D4: foreign move

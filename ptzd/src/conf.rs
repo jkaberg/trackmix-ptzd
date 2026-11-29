@@ -364,7 +364,9 @@ mod tests {
     #[test]
     fn stream_keys() {
         let c = parse("").ok().unwrap();
-        assert!(!c.stream.enabled());
+        assert!(c.stream.enabled());
+        assert_eq!(c.stream.port, 8557);
+        assert!(!parse("stream_port = 0").ok().unwrap().stream.enabled());
         assert_eq!(c.stream.rings[0], ("sub".to_string(), 0x11));
         assert_eq!(c.stream.rings.len(), 4);
         let c = parse("stream_port = 8557\nstream_rings = wide=0x11, main=16\nstream_poll_us = 500\nstream_auth = off\n").ok().unwrap();

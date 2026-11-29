@@ -143,7 +143,7 @@ Frigate -- SOAP over HTTP :8899 --> ptzd
 ```
 
 `stream` is independent of the motion path. It shares only the authenticator,
-and it is off unless `stream_port` is set (docs/stream.md).
+and `stream_port = 0` turns it off (docs/stream.md).
 
 ### 4.1 `hw`
 
@@ -190,7 +190,7 @@ up to 158 steps (about 14 degrees), and a down request could tilt up (measured
 - A move is also refused when: not homed or re-homing, failed, shutting down,
   self-movers still on or unknown (§5), or the allowed pan range is empty.
 - MoveStatus is MOVING from acceptance for at least `dwell_secs` (0.15) and until
-  idle plus `settle_secs` (0.15); also during re-homing and foreign motion.
+  idle plus `settle_secs` (0.40, docs/frigate.md); also during re-homing and foreign motion.
 - Retarget watchdog: GET_POS moving away from or past ptzd's target by more than 4
   steps means another writer changed the target: STOP, never re-issued. An axis
   that goes idle short of its target counts as interrupted and is not retried.
@@ -409,13 +409,13 @@ errors. A missing file means all defaults (`ptzd/src/conf.rs` is authoritative).
 | `continuous_timeout_secs`, `home_timeout_secs` | 30, 120 | |
 | `home_idle_timeout_secs`, `device_home_wait_secs` | 120, 180 | T14 |
 | `adopt_stable_polls`, `adopt_stable_interval_secs` | 5, 0.4 | T14 |
-| `dwell_secs`, `settle_secs`, `poll_secs`, `idle_tick_secs` | 0.15, 0.15, 0.01, 0.5 | |
+| `dwell_secs`, `settle_secs`, `poll_secs`, `idle_tick_secs` | 0.15, 0.40, 0.01, 0.5 | `settle_secs`: docs/frigate.md |
 | `move_slack`, `move_margin_secs` | 3, 2 | T5 |
 | `persist_debounce_secs` | accepted, ignored | |
-| `stream_port`, `stream_bind` | 0 (off), 0.0.0.0 | docs/stream.md |
+| `stream_port`, `stream_bind` | 8557 (0 = off), 0.0.0.0 | docs/stream.md |
 | `stream_auth`, `stream_max_clients` (per ring) | true, 4 | |
 | `stream_rings` (`name=key,...`; first also at `/`) | `sub=0x11,main=0x10,tele_main=0x1f,tele_sub=0x20` | docs/stream.md §2 |
-| `stream_poll_us` | 1000 | |
+| `stream_poll_us` | 5000 | docs/stream.md §3 |
 | `mock_*` | only with `--mock` | |
 
 ## 11. Known limits
