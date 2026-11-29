@@ -105,7 +105,9 @@ tracker. Full config, measurements and open items: [zoom.md](zoom.md) §5.
   recording the overview and alerting.
 - Tele camera: detect on the raw `/tele_sub` tap with the same input and
   output args as above, record from `/tele_main.ts`, and use `profile: tele`
-  and `zooming: absolute` (relative over-zooms: [zoom.md](zoom.md) §5). With `type: lpr` it also reads plates from the
+  and `zooming: absolute`. Relative zoom is off in ptzd by default, because
+  Frigate's relative mode over-zooms and its absolute mode would otherwise
+  send a stale zoom with every move ([zoom.md](zoom.md) §5). With `type: lpr` it also reads plates from the
   detect frames, which get larger as it zooms onto a car.
 - Home preset at zoom 1000: `ptzd ctl zoom 1000`, then
   `ptzd ctl preset set home`. Level 1000 is the whole wide view, so the tele

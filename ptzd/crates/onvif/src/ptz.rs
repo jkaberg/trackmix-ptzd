@@ -194,6 +194,15 @@ Reverse=\"false\" GetCompatibleConfigurations=\"false\"/></tptz:GetServiceCapabi
             }
             // Frigate sends both in one request (onvif.py:612-690).
             let dz = match zoom {
+                // Relative zoom off: a zoom next to pan/tilt is Frigate's stale
+                // template (OnvifConfig::relative_zoom), so the move goes on.
+                Some(_) if !c.sh.cfg.relative_zoom && pt.is_some() => {
+                    log::debug!("RelativeMove: Translation/Zoom ignored (relative_zoom off)");
+                    None
+                }
+                Some(_) if !c.sh.cfg.relative_zoom => {
+                    return Err(Fault::invalid_arg("relative zoom is off (relative_zoom in ptzd.conf)"));
+                }
                 Some(z) => {
                     zoom_ok(c, lens)?;
                     check_space(z, "TranslationGenericSpace")?;
@@ -324,7 +333,7 @@ fn speed_of(op: &Node) -> Result<Option<f32>, Fault> {
 }
 
 /// tt:PTZSpaces in schema order, `zoom` filling the zoom slots.
-fn spaces(zoom: bool) -> String {
+fn spaces(zoom: bool, rel_zoom: bool) -> String {
     let rng = "<tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange>\
 <tt:YRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:YRange>";
     let x = |lo: i32| format!("<tt:XRange><tt:Min>{lo}</tt:Min><tt:Max>1</tt:Max></tt:XRange>");
@@ -340,7 +349,7 @@ fn spaces(zoom: bool) -> String {
 <tt:RelativePanTiltTranslationSpace><tt:URI>{SPACE_FOV}</tt:URI>{rng}</tt:RelativePanTiltTranslationSpace>{}\
 <tt:ContinuousPanTiltVelocitySpace><tt:URI>{SPACE_VEL}</tt:URI>{rng}</tt:ContinuousPanTiltVelocitySpace>{}",
         z("AbsoluteZoomPositionSpace", SPACE_ZOOM_ABS, 0),
-        z("RelativeZoomTranslationSpace", SPACE_ZOOM_REL, -1),
+        if rel_zoom { z("RelativeZoomTranslationSpace", SPACE_ZOOM_REL, -1) } else { String::new() },
         z("ContinuousZoomVelocitySpace", SPACE_ZOOM_VEL, -1),
     )
 }
@@ -355,7 +364,7 @@ fn config_options(c: &Ctx, token: Option<&str>) -> String {
         "<tptz:GetConfigurationOptionsResponse><tptz:PTZConfigurationOptions><tt:Spaces>{}\
 </tt:Spaces><tt:PTZTimeout><tt:Min>PT0S</tt:Min><tt:Max>PT{}S</tt:Max></tt:PTZTimeout>\
 </tptz:PTZConfigurationOptions></tptz:GetConfigurationOptionsResponse>",
-        spaces(zoom),
+        spaces(zoom, c.sh.cfg.relative_zoom),
         c_timeout_secs(c)
     )
 }
@@ -369,7 +378,7 @@ fn node_xml(c: &Ctx) -> String {
         "<tptz:PTZNode token=\"{PTZ_NODE_TOKEN}\" FixedHomePosition=\"false\"><tt:Name>{PTZ_NODE_TOKEN}</tt:Name>\
 <tt:SupportedPTZSpaces>{}</tt:SupportedPTZSpaces><tt:MaximumNumberOfPresets>{}</tt:MaximumNumberOfPresets>\
 <tt:HomeSupported>false</tt:HomeSupported></tptz:PTZNode>",
-        spaces(c.sh.ptz.has_zoom()),
+        spaces(c.sh.ptz.has_zoom(), c.sh.cfg.relative_zoom),
         c.sh.cfg.max_presets
     )
 }

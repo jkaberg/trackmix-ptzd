@@ -187,7 +187,7 @@ fn profiles_wide_tele_fov_no_zoom() {
 
 #[test]
 fn zoom_on_tele_only() {
-    let (sh, f, _) = shared(OnvifConfig::default());
+    let (sh, f, _) = shared(OnvifConfig { relative_zoom: true, ..Default::default() });
     f.zoom.store(true, std::sync::atomic::Ordering::SeqCst);
     let r = call(&sh, OK, "<trt:GetProfiles/>");
     // Zoom defaults only in the tele PTZConfiguration (Frigate reads features from it).
@@ -234,6 +234,27 @@ fn zoom_on_tele_only() {
             "zcont -0.5 None", "zstop", "stop", "zstop"
         ]
     );
+}
+
+/// Default: no relative zoom. Frigate's stale template zoom (the GetStatus
+/// position at its start) rides along with pan/tilt and must not zoom.
+#[test]
+fn relative_zoom_off_by_default() {
+    let (sh, f, _) = shared(OnvifConfig::default());
+    f.zoom.store(true, std::sync::atomic::Ordering::SeqCst);
+    let r = call(&sh, OK, "<trt:GetProfiles/>");
+    let tele = &r.body[r.body.find("token=\"tele\"").unwrap()..];
+    assert!(tele.contains("DefaultAbsoluteZoomPositionSpace") && tele.contains("DefaultContinuousZoomVelocitySpace"));
+    assert!(!tele.contains("RelativeZoom"));
+    let o = call(&sh, OK, "<tptz:GetConfigurationOptions><tptz:ConfigurationToken>ptzcfg_tele</tptz:ConfigurationToken></tptz:GetConfigurationOptions>").body;
+    assert!(!o.contains("RelativeZoomTranslationSpace") && o.contains("AbsoluteZoomPositionSpace"));
+    // Frigate 0.18.3 absolute mode: template zoom in the position space.
+    let r = call(&sh, OK, "<tptz:RelativeMove><tptz:ProfileToken>tele</tptz:ProfileToken><tptz:Translation><tt:PanTilt x=\"0.1\" y=\"0\" space=\"http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationSpaceFov\"/><tt:Zoom x=\"0.5476\" space=\"http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace\"/></tptz:Translation><tptz:Speed><tt:PanTilt x=\"1\" y=\"1\"/></tptz:Speed></tptz:RelativeMove>");
+    assert_eq!(r.status, 200, "{}", r.body);
+    // zoom alone is refused
+    let r = call(&sh, OK, "<tptz:RelativeMove><tptz:ProfileToken>tele</tptz:ProfileToken><tptz:Translation><tt:Zoom x=\"0.1\"/></tptz:Translation></tptz:RelativeMove>");
+    assert_eq!(r.status, 400);
+    assert_eq!(f.calls.lock().unwrap().clone(), vec!["rel tele 0.1 0 Some(1.0)"]);
 }
 
 #[test]

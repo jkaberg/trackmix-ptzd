@@ -11,7 +11,7 @@ that settles it.
 
 ## 1. Status
 
-- Installed over SSH as `/usr/sbin/ptzd` (sha256 `49279bd1...`, built from this
+- Installed over SSH as `/usr/sbin/ptzd` (sha256 `df25f797...`, built from this
   tree with the stream tap, docs/stream.md, and zoom, docs/zoom.md), started at boot by the image's hook (`S99_zz_ptzd`, runsv). Verified:
   Frigate PTZ control, Reolink app pan limits and presets, survives a reboot, no
   API session leak over 3 restarts. Whether the 5-minute `starting` failsafe has
@@ -428,6 +428,7 @@ errors. A missing file means all defaults (`ptzd/src/conf.rs` is authoritative).
 | `zoom`, `router_socket` | true, /dev/ROUT | docs/zoom.md §6 |
 | `zoom_tele_level`, `zoom_settle_secs` | 2700, 1.25 | docs/zoom.md §1 |
 | `zoom_poll_secs`, `zoom_sync_secs`, `zoom_speed` | 5, 10, 0.4 | docs/zoom.md §4 |
+| `zoom_relative` | false | docs/zoom.md §5 |
 | `mock_*` | only with `--mock` | |
 
 ## 11. Known limits

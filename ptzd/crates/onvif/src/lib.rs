@@ -54,6 +54,12 @@ pub struct OnvifConfig {
     /// Advertised in PTZNode only. UNPROVEN: the real cap is the motion
     /// crate's preset store; nothing in Frigate reads it.
     pub max_presets: u32,
+    /// Advertise and accept relative zoom (RelativeMove Translation/Zoom).
+    /// Off by default: Frigate 0.18.3 seeds its RelativeMove template from
+    /// GetStatus at start, so every pan/tilt move carries the zoom position
+    /// of that moment as a relative zoom (onvif.py:385), and its relative
+    /// autotracking mode sends inconsistent values (docs/zoom.md §5).
+    pub relative_zoom: bool,
     /// Advertised PTZTimeout max (required by the schema). The daemon passes
     /// any requested Timeout to `PtzControl::continuous_move` unchanged.
     /// Cosmetic, UNPROVEN: motion decides the real cap.
@@ -91,6 +97,7 @@ impl Default for OnvifConfig {
             serial: "ptzd-0".into(),
             hardware_id: "ptzd".into(),
             max_presets: 16,
+            relative_zoom: false,
             max_continuous_timeout: Duration::from_secs(60),
             max_connections: 32,
             max_connections_per_ip: 16,

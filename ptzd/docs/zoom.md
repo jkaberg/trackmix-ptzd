@@ -127,9 +127,9 @@ Frigate (0.18.3, C) offers zoom when the PTZConfiguration has zoom spaces.
 `zooming: relative` needs a `TranslationGenericSpace` zoom URI and reads the
 zoom level from `Position.Zoom`. Its pan/tilt and zoom go in one
 RelativeMove. `zooming: absolute` zooms in a separate AbsoluteMove after the
-pan/tilt move is idle, in fixed steps of 1/20 of the range in and 1/10 out,
-never on the first move of a track. A missing `MoveStatus.Zoom` would count
-as IDLE, so ptzd always sends it.
+pan/tilt move is idle, in fixed steps of 1/20 of the range in and 1/10 out.
+It means to keep the zoom on the first move of a track, but see below. A
+missing `MoveStatus.Zoom` would count as IDLE, so ptzd always sends it.
 
 **Use `zooming: absolute`.** Relative zoom over-zooms, because Frigate 0.18.3
 does not use one meaning for the value it sends (C, `autotrack.py`, M, walk
@@ -155,6 +155,26 @@ level 5645 (5.6x) and the subject left the frame, twice in one walk. Reading
 `1 - |v|` instead would make every first zoom-in at least 4.3x. Neither
 reading fits both, so ptzd keeps the ONVIF meaning and Frigate uses absolute
 mode. Frigate's docs advise absolute mode when relative zoom misbehaves.
+
+**ptzd offers no relative zoom by default** (`zoom_relative = false`).
+Frigate 0.18.3 builds its RelativeMove template from GetStatus when it
+starts (`onvif.py:385`, also on `dev`), so the template carries the zoom
+position of that moment. In absolute mode it keeps that element, and every
+pan/tilt RelativeMove sends it as a relative zoom (C; M, walk 2026-11-29:
+Frigate started at level 2668, generic 0.548, and each new track zoomed
+1000 to 2668, then 2668 to 6000). With relative zoom off ptzd advertises no
+relative zoom space, so Frigate has no `zoom-r`, and ignores a zoom next to
+pan/tilt in a RelativeMove (logged at debug). M: Frigate started at 2668,
+two pan-only moves from it left the level at 2668.
+
+**Frigate keeps a stale zoom after `return_preset`** (C, U on the camera).
+`_move_to_preset` does not clear `motor_stopped`, so the status loop after
+it never runs and Frigate's `zoom_level` keeps the last tracked value. The
+first move of the next track then sends that value as an AbsoluteMove
+(`zoom = current_zoom_level`, sent once pan/tilt has refreshed the real
+level), so a track starts at the previous track's zoom. Only Frigate can fix
+this. Test: track, let it return home, start a new track, compare
+`Camera zoom level` before the first move with ptzd's level.
 
 Autotracking with zoom has to run on the **tele stream**: Frigate zooms to
 keep the subject at a target size in the image it detects on. Tracking on the
@@ -239,6 +259,7 @@ cameras:
 | `zoom_poll_secs` | 5 | reads of `device`'s level |
 | `zoom_sync_secs` | 10 | steady time before syncing to `device`; 0 = never |
 | `zoom_speed` | 0.4 | ContinuousMove, generic units/s at velocity 1 |
+| `zoom_relative` | false | advertise and accept relative zoom (§5) |
 
 The channel is `reolink_channel`.
 
@@ -250,7 +271,8 @@ Verified:
   app-change adoption, sync, sync off, continuous zoom, presets with zoom,
   tele-only zoom over ONVIF, and the router frame and ack format.
 - Frigate 0.18.3's own `OnvifController` against a mock ptzd: features
-  `zoom`, `zoom-r`, `zoom-a` on tele and none on wide. Relative, absolute
+  `zoom`, `zoom-r`, `zoom-a` on tele and none on wide (`zoom-r` only with
+  `zoom_relative = true`). Relative, absolute
   (Frigate's scalar `Zoom` form), continuous zoom and preset calls all work.
 - On the camera: ptzd reads the level at start; `ctl zoom` gives the scales
   of §1; a level held for 13 s was synced, and 0x1b61 read it back; a PTZ-path

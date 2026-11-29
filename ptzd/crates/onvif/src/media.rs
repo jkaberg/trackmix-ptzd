@@ -75,7 +75,7 @@ pub fn lens_arg(op: &Node) -> Result<Lens, Fault> {
 /// as generic position. `zoom` adds the zoom spaces and limits (tele with
 /// digital zoom, plan §6). `DefaultAbsolutePantTiltPositionSpace` keeps the
 /// ONVIF schema's own spelling.
-pub fn ptz_configuration(l: Lens, zoom: bool) -> String {
+pub fn ptz_configuration(l: Lens, zoom: bool, rel_zoom: bool) -> String {
     let z = |tag: &str, uri: &str| if zoom { format!("<tt:{tag}>{uri}</tt:{tag}>") } else { String::new() };
     let limits = if zoom {
         format!(
@@ -99,7 +99,7 @@ pub fn ptz_configuration(l: Lens, zoom: bool) -> String {
         rel = crate::ptz::SPACE_FOV,
         cont = crate::ptz::SPACE_VEL,
         zabs = z("DefaultAbsoluteZoomPositionSpace", crate::ptz::SPACE_ZOOM_ABS),
-        zrel = z("DefaultRelativeZoomTranslationSpace", crate::ptz::SPACE_ZOOM_REL),
+        zrel = if rel_zoom { z("DefaultRelativeZoomTranslationSpace", crate::ptz::SPACE_ZOOM_REL) } else { String::new() },
         zvel = z("DefaultContinuousZoomVelocitySpace", crate::ptz::SPACE_ZOOM_VEL),
     )
 }
@@ -123,6 +123,6 @@ fn profile_xml(c: &Ctx, l: Lens, tag: &str) -> String {
         w = s.width,
         h = s.height,
         fps = s.fps,
-        ptz = ptz_configuration(l, l == Lens::Tele && c.sh.ptz.has_zoom())
+        ptz = ptz_configuration(l, l == Lens::Tele && c.sh.ptz.has_zoom(), c.sh.cfg.relative_zoom)
     )
 }

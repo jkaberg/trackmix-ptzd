@@ -284,6 +284,7 @@ fn build(mut kv: Kv) -> Result<Conf, String> {
     kv.secs("zoom_poll_secs", &mut c.zoom_cfg.poll)?;
     kv.secs("zoom_sync_secs", &mut c.zoom_cfg.sync_after)?;
     kv.set("zoom_speed", &mut c.zoom_cfg.speed)?;
+    kv.flag("zoom_relative", &mut c.onvif.relative_zoom)?;
 
     if let Some(k) = kv.0.keys().min() {
         let line = kv.0.get(k).map_or(0, |x| x.1);
