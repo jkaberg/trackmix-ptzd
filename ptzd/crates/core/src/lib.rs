@@ -126,6 +126,10 @@ pub struct PtzStatus {
     pub tilt: f32,
     /// MOVING until both axes idle AND min-dwell (150 ms) elapsed (§4.3).
     pub moving: bool,
+    /// Tele digital zoom, generic 0..1 (None = no zoom control).
+    pub zoom: Option<f32>,
+    /// The zoom image is still changing.
+    pub zoom_moving: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,6 +138,8 @@ pub struct Preset {
     pub name: String,
     pub pan: f32,
     pub tilt: f32,
+    /// Generic 0..1; None = the preset leaves the zoom as it is.
+    pub zoom: Option<f32>,
 }
 
 /// What the ONVIF layer calls. Implemented by `ptzd_motion::Motion`.
@@ -154,6 +160,38 @@ pub trait PtzControl: Send + Sync {
     /// Returns the token. `token` given = overwrite that preset.
     fn set_preset(&self, name: Option<&str>, token: Option<&str>) -> Result<String, PtzError>;
     fn remove_preset(&self, token: &str) -> Result<(), PtzError>;
+
+    /// Tele digital zoom present (plan §6). The zoom calls below fail
+    /// without it.
+    fn has_zoom(&self) -> bool {
+        false
+    }
+    /// Generic position 0..1 (0 = whole wide view, 1 = most zoom).
+    fn zoom_absolute(&self, _z: f32) -> Result<(), PtzError> {
+        Err(PtzError::InvalidArg("no zoom".into()))
+    }
+    /// Generic translation -1..1, added to the current position.
+    fn zoom_relative(&self, _dz: f32) -> Result<(), PtzError> {
+        Err(PtzError::InvalidArg("no zoom".into()))
+    }
+    /// Generic velocity -1..1 until `zoom_stop` or the timeout.
+    fn zoom_continuous(&self, _v: f32, _timeout: Option<Duration>) -> Result<(), PtzError> {
+        Err(PtzError::InvalidArg("no zoom".into()))
+    }
+    fn zoom_stop(&self) {}
+}
+
+/// Reolink's digital zoom, driven through `device`'s own messages on the
+/// router socket (plan §2.3). Levels are hybrid magnification x1000 relative
+/// to the wide lens: 1000 = whole wide view, 6000 = most zoom.
+pub trait ZoomDev: Send + Sync {
+    /// Encoder crop only (MSG_ENC_DIGITAL_ZOOM): fast, no PTZ state change.
+    fn set_enc(&self, level: u32) -> io::Result<()>;
+    /// `device`'s PTZ zoom level (MSG_PTZ_ZF_INFO_GET).
+    fn ptz_level(&self) -> io::Result<u32>;
+    /// Through `device`'s PTZ module (MSG_PTZ_COMM_CTRL, absolute): updates
+    /// its state and its delayed save of the boot level.
+    fn set_ptz(&self, level: u32) -> io::Result<()>;
 }
 
 // ------------------------------------------------------ auth / reolink

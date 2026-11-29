@@ -12,6 +12,8 @@ pub struct StoredPreset {
     /// Raw steps, so limit changes do not move a preset.
     pub pan: u32,
     pub tilt: u32,
+    /// Digital zoom level; None = the preset leaves the zoom as it is.
+    pub zoom: Option<u32>,
 }
 
 pub struct Store {
@@ -79,6 +81,7 @@ impl Store {
                 name: p["name"].as_str()?.to_string(),
                 pan: p["pan"].as_u64()? as u32,
                 tilt: p["tilt"].as_u64()? as u32,
+                zoom: p["zoom"].as_u64().map(|z| z as u32),
             });
         }
         Some(out)
@@ -87,7 +90,13 @@ impl Store {
         fs::create_dir_all(&self.dir)?;
         let arr: Vec<Value> = ps
             .iter()
-            .map(|p| json!({"token": p.token, "name": p.name, "pan": p.pan, "tilt": p.tilt}))
+            .map(|p| {
+                let mut v = json!({"token": p.token, "name": p.name, "pan": p.pan, "tilt": p.tilt});
+                if let Some(z) = p.zoom {
+                    v["zoom"] = json!(z);
+                }
+                v
+            })
             .collect();
         write_atomic(&self.p("presets.json"), json!({"presets": arr}).to_string().as_bytes())
     }

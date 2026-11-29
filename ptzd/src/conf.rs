@@ -7,7 +7,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use ptzd_core::Lens;
-use ptzd_motion::MotionConfig;
+use ptzd_motion::{MotionConfig, ZoomConfig};
 use ptzd_onvif::OnvifConfig;
 use ptzd_reolink::{AuthConfig, ReolinkConfig};
 use ptzd_stream::StreamConfig;
@@ -40,6 +40,10 @@ pub struct Conf {
     /// Reolink API transport timeout (M8).
     pub api_timeout: Duration,
     pub stream: StreamConfig,
+    /// Tele digital zoom through `device` (plan §2.3). Off = no zoom advertised.
+    pub zoom: bool,
+    pub router_socket: PathBuf,
+    pub zoom_cfg: ZoomConfig,
 }
 
 /// Directories ptzd must never take over (it chmods its runtime dir 0700).
@@ -146,6 +150,9 @@ fn build(mut kv: Kv) -> Result<Conf, String> {
         api_default_lease: Duration::from_secs(ptzd_reolink::api::DEFAULT_LEASE_SECS),
         api_timeout: ptzd_reolink::http::DEFAULT_TIMEOUT,
         stream: StreamConfig::default(),
+        zoom: true,
+        router_socket: PathBuf::from("/dev/ROUT"),
+        zoom_cfg: ZoomConfig::default(),
     };
     if let Some(v) = kv.take::<String>("log_level")? {
         c.log_level = v.parse().map_err(|_| format!("bad log_level {v:?}"))?;
@@ -270,10 +277,19 @@ fn build(mut kv: Kv) -> Result<Conf, String> {
         c.mock_limits = Some((l.unwrap_or(-1), r.unwrap_or(-1)));
     }
 
+    kv.flag("zoom", &mut c.zoom)?;
+    kv.path("router_socket", &mut c.router_socket);
+    kv.set("zoom_tele_level", &mut c.zoom_cfg.tele_level)?;
+    kv.secs("zoom_settle_secs", &mut c.zoom_cfg.settle)?;
+    kv.secs("zoom_poll_secs", &mut c.zoom_cfg.poll)?;
+    kv.secs("zoom_sync_secs", &mut c.zoom_cfg.sync_after)?;
+    kv.set("zoom_speed", &mut c.zoom_cfg.speed)?;
+
     if let Some(k) = kv.0.keys().min() {
         let line = kv.0.get(k).map_or(0, |x| x.1);
         return Err(format!("line {line}: unknown key {k}"));
     }
+    c.zoom_cfg.validate()?;
     c.motion.validate()?;
     check_runtime_dir(&c.runtime_dir)?;
     if c.api_timeout.is_zero() {

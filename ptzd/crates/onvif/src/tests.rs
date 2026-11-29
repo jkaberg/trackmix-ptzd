@@ -13,6 +13,7 @@ use crate::*;
 struct Fake {
     calls: Mutex<Vec<String>>,
     moving: AtomicBool,
+    zoom: AtomicBool,
 }
 impl PtzControl for Fake {
     fn relative_move(&self, l: Lens, x: f32, y: f32, s: Option<f32>) -> Result<(), PtzError> {
@@ -32,10 +33,17 @@ impl PtzControl for Fake {
         Ok(())
     }
     fn status(&self) -> PtzStatus {
-        PtzStatus { pan: 0.25, tilt: -0.5, moving: self.moving.load(std::sync::atomic::Ordering::SeqCst) }
+        let z = self.zoom.load(std::sync::atomic::Ordering::SeqCst);
+        PtzStatus {
+            pan: 0.25,
+            tilt: -0.5,
+            moving: self.moving.load(std::sync::atomic::Ordering::SeqCst),
+            zoom: z.then_some(0.5),
+            zoom_moving: z,
+        }
     }
     fn presets(&self) -> Vec<Preset> {
-        vec![Preset { token: "1".into(), name: "home & <x>".into(), pan: 0.0, tilt: 0.0 }]
+        vec![Preset { token: "1".into(), name: "home & <x>".into(), pan: 0.0, tilt: 0.0, zoom: None }]
     }
     fn goto_preset(&self, t: &str) -> Result<(), PtzError> {
         if t == "1" {
@@ -49,6 +57,24 @@ impl PtzControl for Fake {
     }
     fn remove_preset(&self, _t: &str) -> Result<(), PtzError> {
         Ok(())
+    }
+    fn has_zoom(&self) -> bool {
+        self.zoom.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn zoom_absolute(&self, z: f32) -> Result<(), PtzError> {
+        self.calls.lock().unwrap().push(format!("zabs {z}"));
+        Ok(())
+    }
+    fn zoom_relative(&self, z: f32) -> Result<(), PtzError> {
+        self.calls.lock().unwrap().push(format!("zrel {z}"));
+        Ok(())
+    }
+    fn zoom_continuous(&self, v: f32, t: Option<Duration>) -> Result<(), PtzError> {
+        self.calls.lock().unwrap().push(format!("zcont {v} {t:?}"));
+        Ok(())
+    }
+    fn zoom_stop(&self) {
+        self.calls.lock().unwrap().push("zstop".into());
     }
 }
 
@@ -160,6 +186,57 @@ fn profiles_wide_tele_fov_no_zoom() {
 }
 
 #[test]
+fn zoom_on_tele_only() {
+    let (sh, f, _) = shared(OnvifConfig::default());
+    f.zoom.store(true, std::sync::atomic::Ordering::SeqCst);
+    let r = call(&sh, OK, "<trt:GetProfiles/>");
+    // Zoom defaults only in the tele PTZConfiguration (Frigate reads features from it).
+    let tele = &r.body[r.body.find("token=\"tele\"").unwrap()..];
+    let wide = &r.body[r.body.find("token=\"wide\"").unwrap()..r.body.find("token=\"tele\"").unwrap()];
+    assert!(!wide.contains("Zoom"));
+    for t in ["DefaultAbsoluteZoomPositionSpace", "DefaultRelativeZoomTranslationSpace", "DefaultContinuousZoomVelocitySpace", "ZoomLimits"] {
+        assert!(tele.contains(t), "{t}");
+    }
+    let opts = |t: &str| call(&sh, OK, &format!("<tptz:GetConfigurationOptions><tptz:ConfigurationToken>{t}</tptz:ConfigurationToken></tptz:GetConfigurationOptions>")).body;
+    let o = opts("ptzcfg_tele");
+    assert!(o.contains("ZoomSpaces/TranslationGenericSpace") && o.contains("AbsoluteZoomPositionSpace"));
+    assert!(o.contains("<tt:AbsoluteZoomPositionSpace><tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace</tt:URI><tt:XRange><tt:Min>0</tt:Min><tt:Max>1</tt:Max>"));
+    assert!(!opts("ptzcfg_wide").contains("Zoom"));
+
+    let st = |p: &str| call(&sh, OK, &format!("<tptz:GetStatus><tptz:ProfileToken>{p}</tptz:ProfileToken></tptz:GetStatus>")).body;
+    let t = st("tele");
+    assert!(t.contains("<tt:Zoom x=\"0.5\"") && t.contains("<tt:Zoom>MOVING</tt:Zoom>"));
+    assert!(!st("wide").contains("Zoom"));
+
+    // Frigate relative: pan/tilt and zoom in one request, pan/tilt first.
+    let r = call(&sh, OK, "<tptz:RelativeMove><tptz:ProfileToken>tele</tptz:ProfileToken><tptz:Translation><tt:PanTilt x=\"0.1\" y=\"0\" space=\"http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationSpaceFov\"/><tt:Zoom x=\"-0.25\" space=\"http://www.onvif.org/ver10/tptz/ZoomSpaces/TranslationGenericSpace\"/></tptz:Translation><tptz:Speed><tt:PanTilt x=\"1\" y=\"1\"/><tt:Zoom x=\"1\"/></tptz:Speed></tptz:RelativeMove>");
+    assert_eq!(r.status, 200, "{}", r.body);
+    // zoom 0 is skipped; zoom-only is accepted
+    call(&sh, OK, "<tptz:RelativeMove><tptz:ProfileToken>tele</tptz:ProfileToken><tptz:Translation><tt:PanTilt x=\"0\" y=\"0\"/><tt:Zoom x=\"0\"/></tptz:Translation></tptz:RelativeMove>");
+    call(&sh, OK, "<tptz:RelativeMove><tptz:ProfileToken>tele</tptz:ProfileToken><tptz:Translation><tt:Zoom x=\"0.01\"/></tptz:Translation></tptz:RelativeMove>");
+    // absolute: attribute and bare text; out of range refused
+    assert_eq!(call(&sh, OK, "<tptz:AbsoluteMove><tptz:ProfileToken>tele</tptz:ProfileToken><tptz:Position><tt:Zoom x=\"0.75\"/></tptz:Position><tptz:Speed><tt:Zoom x=\"1\"/></tptz:Speed></tptz:AbsoluteMove>").status, 200);
+    assert_eq!(call(&sh, OK, "<tptz:AbsoluteMove><tptz:ProfileToken>tele</tptz:ProfileToken><tptz:Position><tt:Zoom>0.25</tt:Zoom></tptz:Position></tptz:AbsoluteMove>").status, 200);
+    assert_eq!(call(&sh, OK, "<tptz:AbsoluteMove><tptz:ProfileToken>tele</tptz:ProfileToken><tptz:Position><tt:Zoom x=\"-0.1\"/></tptz:Position></tptz:AbsoluteMove>").status, 400);
+    // continuous zoom (Frigate UI), then Stop with both flags
+    assert_eq!(call(&sh, OK, "<tptz:ContinuousMove><tptz:ProfileToken>tele</tptz:ProfileToken><tptz:Velocity><tt:Zoom x=\"-0.5\"/></tptz:Velocity></tptz:ContinuousMove>").status, 200);
+    call(&sh, OK, "<tptz:Stop><tptz:ProfileToken>tele</tptz:ProfileToken><tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>");
+    call(&sh, OK, "<tptz:Stop><tptz:ProfileToken>tele</tptz:ProfileToken><tptz:PanTilt>false</tptz:PanTilt></tptz:Stop>");
+    // wide refuses zoom, wrong zoom space refused
+    let r = call(&sh, OK, "<tptz:AbsoluteMove><tptz:ProfileToken>wide</tptz:ProfileToken><tptz:Position><tt:Zoom x=\"0.5\"/></tptz:Position></tptz:AbsoluteMove>");
+    assert_eq!(r.status, 400);
+    assert!(r.body.contains("digital zoom is on tele"));
+    assert_eq!(call(&sh, OK, "<tptz:RelativeMove><tptz:ProfileToken>tele</tptz:ProfileToken><tptz:Translation><tt:Zoom x=\"0.1\" space=\"urn:x\"/></tptz:Translation></tptz:RelativeMove>").status, 400);
+    assert_eq!(
+        f.calls.lock().unwrap().clone(),
+        vec![
+            "rel tele 0.1 0 Some(1.0)", "zrel -0.25", "rel tele 0 0 None", "zrel 0.01", "zabs 0.75", "zabs 0.25",
+            "zcont -0.5 None", "zstop", "stop", "zstop"
+        ]
+    );
+}
+
+#[test]
 fn status_always_has_position_pantilt() {
     let (sh, f, _) = shared(OnvifConfig::default());
     let body = "<tptz:GetStatus><tptz:ProfileToken>wide</tptz:ProfileToken></tptz:GetStatus>";
@@ -217,6 +294,7 @@ fn moves_forward_args() {
             "rel wide 0.5 -0.5 None",
             "cont -0.5 0 None",
             "cont 0 0.5 Some(2.5s)",
+            "zstop",
             "stop",
             "abs 0.1 0.2 None",
         ]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use nix::sys::signal::{SigSet, Signal};
 use ptzd_core::{Axis, MotorDev, ReolinkState};
 use ptzd_hw::{Guarded, GuardedConfig, KernelSim};
-use ptzd_motion::Motion;
+use ptzd_motion::{Motion, SystemClock, Zoom};
 use ptzd_onvif::OnvifServer;
 use ptzd_reolink::mock::MockCamera;
 use ptzd_reolink::{ApiClient, HttpTransport, Reolink, ReolinkAuth};
@@ -72,7 +72,19 @@ pub fn run(mut c: Conf, mock: bool) -> Result<(), String> {
     let recheck = reolink.spawn_recheck();
     let auth = Arc::new(ReolinkAuth::new(api, Some(reolink.clone()), c.auth.clone()));
     let state: Arc<dyn ReolinkState> = reolink.clone();
-    let motion = Arc::new(Motion::new(dev, state, c.motion.clone()));
+    let mut motion = Motion::new(dev, state, c.motion.clone());
+    if c.zoom {
+        // Mock: a simulated `device` at the tele view.
+        let zdev: Arc<dyn ptzd_core::ZoomDev> = if mock {
+            Arc::new(ptzd_hw::SimZoom::new(c.zoom_cfg.tele_level))
+        } else {
+            Arc::new(ptzd_hw::RouterZoom::new(&c.router_socket, c.reolink.channel))
+        };
+        let z = Zoom::new(zdev, Arc::new(SystemClock::new()), c.zoom_cfg.clone());
+        z.spawn();
+        motion = motion.with_zoom(z);
+    }
+    let motion = Arc::new(motion);
 
     if c.stream.enabled() {
         if mock {

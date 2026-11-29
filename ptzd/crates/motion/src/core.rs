@@ -799,7 +799,7 @@ impl Core {
             // Plan §3: Frigate's default return_preset is "home".
             self.warn_headroom(p, hw);
             let mut i = self.shared.lock();
-            i.presets.push(StoredPreset { token: "home".into(), name: "home".into(), pan: p[0], tilt: p[1] });
+            i.presets.push(StoredPreset { token: "home".into(), name: "home".into(), pan: p[0], tilt: p[1], zoom: None });
             if let Err(e) = self.store.write_presets(&i.presets) {
                 log::warn!("save presets: {e}");
             }

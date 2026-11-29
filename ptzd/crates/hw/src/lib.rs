@@ -10,6 +10,8 @@ pub mod clock;
 pub mod fd;
 pub mod guarded;
 pub mod raw;
+#[cfg(unix)]
+pub mod rout;
 pub mod sim;
 
 pub use clock::{Clock, ManualClock, RealClock};
@@ -17,4 +19,6 @@ pub use clock::{Clock, ManualClock, RealClock};
 pub use fd::LensZfiFd;
 pub use guarded::{Guarded, GuardedConfig};
 pub use raw::RawZfi;
+#[cfg(unix)]
+pub use rout::{RouterZoom, SimZoom};
 pub use sim::{DeviceHandle, KernelSim, Op, SimConfig};

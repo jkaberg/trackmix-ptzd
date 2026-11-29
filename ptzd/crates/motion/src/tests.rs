@@ -1283,3 +1283,191 @@ fn config_validation_rejects_nonsense() {
         assert!(c.validate().is_err(), "case {i}");
     }
 }
+
+// ------------------------------------------------------------------ zoom
+
+use crate::zoom::{fov_at, generic_of, level_of, Zoom, ZoomConfig};
+use ptzd_hw::SimZoom;
+
+fn zoom_at(clock: Arc<FakeClock>, level: u32) -> (Arc<Zoom>, Arc<SimZoom>) {
+    let dev = Arc::new(SimZoom::new(level));
+    let z = Zoom::new(dev.clone(), clock, ZoomConfig::default());
+    z.tick(); // first contact reads `device`'s level
+    (z, dev)
+}
+
+#[test]
+fn zoom_mapping_and_fov() {
+    assert_eq!(level_of(0.0), 1000);
+    assert_eq!(level_of(1.0), 6000);
+    for l in [1000, 1100, 2000, 2700, 4321, 6000] {
+        assert!((level_of(generic_of(l)) as i64 - l as i64).abs() <= 1, "{l}");
+    }
+    // Monotonic, equal ratio per step.
+    assert!((level_of(0.1) as f64 / 1000.0 - 6f64.powf(0.1)).abs() < 1e-3);
+    let (w, t) = (crate::Fov { h: 104.0, v: 57.3 }, crate::Fov { h: 39.7, v: 22.7 });
+    let f = fov_at(1000, w, t, 2700);
+    assert!((f.h - 104.0).abs() < 1e-9 && (f.v - 57.3).abs() < 1e-9);
+    assert!((fov_at(2000, w, t, 2700).h - 52.0).abs() < 1e-9); // wide crop 2x
+    assert!((fov_at(2700, w, t, 2700).h - 39.7).abs() < 1e-9); // tele native
+    assert!((fov_at(5400, w, t, 2700).v - 11.35).abs() < 1e-9); // tele crop 2x
+    // The two sensors meet within 3 % (104/2.7 = 38.5 vs 39.7).
+    assert!((fov_at(2699, w, t, 2700).h / 39.7 - 1.0).abs() < 0.04);
+}
+
+#[test]
+fn zoom_reads_device_then_applies() {
+    let clock = FakeClock::new();
+    let dev = Arc::new(SimZoom::new(2700));
+    let z = Zoom::new(dev.clone(), clock.clone(), ZoomConfig::default());
+    // Not ready until `device` was read.
+    assert!(matches!(z.absolute(0.5), Err(PtzError::NotReady(_))));
+    dev.set_fail(true);
+    z.tick();
+    assert_eq!(z.level(), None);
+    dev.set_fail(false);
+    clock.advance(5000);
+    z.tick();
+    assert_eq!(z.level(), Some(2700));
+    // The encoder gets the PTZ level once (it may hold an older ptzd level).
+    assert_eq!(dev.get().calls, vec!["get", "enc 2700"]);
+    z.absolute(1.0).unwrap();
+    assert_eq!(dev.get().enc, 6000);
+    assert!(z.moving());
+    clock.advance(1300);
+    assert!(!z.moving());
+    z.relative(-1.0).unwrap();
+    assert_eq!(dev.get().enc, 1000);
+    // Out of range and NaN refused, nothing sent.
+    assert!(z.absolute(1.5).is_err() && z.relative(f32::NAN).is_err() && z.absolute(-0.1).is_err());
+    assert_eq!(dev.get().enc, 1000);
+    // Same level: no message.
+    let n = dev.get().calls.len();
+    z.absolute(0.0).unwrap();
+    assert_eq!(dev.get().calls.len(), n);
+}
+
+#[test]
+fn zoom_adopts_app_change_and_syncs_device() {
+    let clock = FakeClock::new();
+    let (z, dev) = zoom_at(clock.clone(), 2700);
+    z.set_level(4000).unwrap();
+    // Steady past sync_after (10 s): device's PTZ level follows, once.
+    for _ in 0..30 {
+        clock.advance(1000);
+        z.tick();
+    }
+    assert_eq!(dev.get().ptz, 4000);
+    assert_eq!(dev.get().calls.iter().filter(|c| c.starts_with("ptz")).count(), 1);
+    // The Reolink app zooms: adopted at the next poll, no message back.
+    dev.app_set(1500);
+    clock.advance(5000);
+    z.tick();
+    assert_eq!(z.level(), Some(1500));
+    assert!(z.moving());
+    assert_eq!(dev.get().enc, 1500);
+    for _ in 0..30 {
+        clock.advance(1000);
+        z.tick();
+    }
+    assert_eq!(dev.get().calls.iter().filter(|c| c.starts_with("ptz")).count(), 1);
+}
+
+#[test]
+fn zoom_sync_off() {
+    let clock = FakeClock::new();
+    let dev = Arc::new(SimZoom::new(2700));
+    let z = Zoom::new(dev.clone(), clock.clone(), ZoomConfig { sync_after: Duration::ZERO, ..Default::default() });
+    z.tick();
+    z.set_level(3000).unwrap();
+    for _ in 0..60 {
+        clock.advance(1000);
+        z.tick();
+    }
+    assert_eq!(dev.get().ptz, 2700);
+    // ptzd's own level stays: the unchanged PTZ level is not an app change.
+    assert_eq!(z.level(), Some(3000));
+}
+
+#[test]
+fn zoom_continuous_ramps_and_stops() {
+    let clock = FakeClock::new();
+    let (z, dev) = zoom_at(clock.clone(), 1000);
+    z.continuous(1.0, None, Duration::from_secs(30)).unwrap();
+    // 0.4 generic/s: after 1 s, 6^0.4 = 2.05x.
+    for _ in 0..10 {
+        clock.advance(100);
+        z.tick();
+    }
+    let l = dev.get().enc;
+    assert!((2000..=2100).contains(&l), "{l}");
+    assert!(z.moving());
+    z.stop_continuous();
+    let l = z.level().unwrap();
+    clock.advance(100);
+    z.tick();
+    assert_eq!(z.level(), Some(l));
+    // Timeout ends it; the end of the range ends it.
+    z.continuous(-0.5, Some(Duration::from_millis(500)), Duration::from_secs(30)).unwrap();
+    for _ in 0..20 {
+        clock.advance(100);
+        z.tick();
+    }
+    assert!(z.level().unwrap() < l);
+    clock.advance(1300);
+    assert!(!z.moving());
+    z.continuous(1.0, None, Duration::from_secs(30)).unwrap();
+    for _ in 0..40 {
+        clock.advance(100);
+        z.tick();
+    }
+    assert_eq!(z.level(), Some(6000));
+    clock.advance(1300);
+    assert!(!z.moving());
+}
+
+#[test]
+fn tele_moves_use_the_zoomed_fov() {
+    // test_cfg: wide 104x60, tele 38x21, 1024/90 tilt steps/deg, level at 512.
+    let h = mk("zfov", true, [1353, 512]).homed();
+    let (z, _) = zoom_at(h.clock.clone(), 5400);
+    let mut h = H { m: h.m.with_zoom(z.clone()), ..h };
+    // Tele cropped 2x: 21/2/2 deg * 11.378 = 59.7 -> 60 steps.
+    h.m.relative_move(Lens::Tele, 0.0, 1.0, Some(1.0)).unwrap();
+    h.settle();
+    assert_eq!(h.dev.pos(), [1353, 572]);
+    // Wide crop 2x: 60/2/2 deg -> 170.7 steps.
+    z.set_level(2000).unwrap();
+    h.m.relative_move(Lens::Tele, 0.0, -1.0, Some(1.0)).unwrap();
+    h.settle();
+    assert_eq!(h.dev.pos(), [1353, 401]);
+    // Wide ignores zoom: 60/2/2 deg -> 401 + 170.7.
+    h.m.relative_move(Lens::Wide, 0.0, 0.5, Some(1.0)).unwrap();
+    h.settle();
+    assert_eq!(h.dev.pos(), [1353, 572]);
+    let s = h.m.status();
+    assert!(s.zoom.is_some_and(|g| (g - generic_of(2000) as f32).abs() < 1e-6));
+}
+
+#[test]
+fn presets_keep_zoom() {
+    let h = mk("zpre", true, [1353, 512]).homed();
+    let (z, dev) = zoom_at(h.clock.clone(), 1000);
+    let mut h = H { m: h.m.with_zoom(z.clone()), ..h };
+    z.set_level(3000).unwrap();
+    let t = h.m.set_preset(Some("door"), None).unwrap();
+    z.set_level(1200).unwrap();
+    h.m.goto_preset(&t).unwrap();
+    h.settle();
+    assert_eq!(dev.get().enc, 3000);
+    let p = h.m.presets().into_iter().find(|p| p.token == t).unwrap();
+    assert!((p.zoom.unwrap() - generic_of(3000) as f32).abs() < 1e-6);
+    // Stored, read back by a fresh Store.
+    let raw = std::fs::read_to_string(h.dir.join("presets.json")).unwrap();
+    assert!(raw.contains("\"zoom\":3000"), "{raw}");
+    // An old preset without zoom leaves the zoom alone.
+    assert!(h.m.presets().iter().any(|p| p.token == "home" && p.zoom.is_none()));
+    h.m.goto_preset("home").unwrap();
+    h.settle();
+    assert_eq!(dev.get().enc, 3000);
+}

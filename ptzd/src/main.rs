@@ -10,7 +10,7 @@ use std::path::Path;
 
 const USAGE: &str = "usage:
   ptzd run [--config PATH] [--mock]
-  ptzd ctl [--config PATH] <stop|status|rehome|preset set NAME|preset rm NAME>";
+  ptzd ctl [--config PATH] <stop|status|rehome|zoom LEVEL|preset set NAME|preset rm NAME>";
 
 fn die(msg: &str, code: i32) -> ! {
     eprintln!("ptzd: {msg}");

@@ -72,8 +72,10 @@ impl PtzControl for Fake {
                 pan: st.pan,
                 tilt: st.tilt,
                 moving: st.cont || st.until.is_some_and(|u| Instant::now() < u),
+                zoom: None,
+                zoom_moving: false,
             },
-            Err(_) => PtzStatus { pan: 0.0, tilt: 0.0, moving: false },
+            Err(_) => PtzStatus { pan: 0.0, tilt: 0.0, moving: false, zoom: None, zoom_moving: false },
         }
     }
     fn presets(&self) -> Vec<Preset> {
@@ -103,7 +105,7 @@ impl PtzControl for Fake {
         };
         let name = name.map(str::to_string).unwrap_or_else(|| format!("preset {tok}"));
         st.presets.retain(|p| p.token != tok);
-        st.presets.push(Preset { token: tok.clone(), name, pan, tilt });
+        st.presets.push(Preset { token: tok.clone(), name, pan, tilt, zoom: None });
         Ok(tok)
     }
     fn remove_preset(&self, token: &str) -> Result<(), PtzError> {
@@ -149,7 +151,7 @@ fn main() {
         until: None,
         cont: false,
         // Plan §3: the daemon ships a `home` preset; Frigate's return_preset default is "home".
-        presets: vec![Preset { token: "1".into(), name: "home".into(), pan: 0.0, tilt: 0.0 }],
+        presets: vec![Preset { token: "1".into(), name: "home".into(), pan: 0.0, tilt: 0.0, zoom: None }],
     })));
     let server = match OnvifServer::bind(cfg, ptz, Arc::new(TestAuth)) {
         Ok(s) => s,

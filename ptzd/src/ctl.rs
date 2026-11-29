@@ -102,10 +102,24 @@ fn run(line: &str, ctx: &Ctx) -> Result<String, String> {
             o += &format!("self_movers {}\n", ctx.reolink.self_movers().enabled.join(","));
             let l = ctx.reolink.pan_limits();
             o += &format!("pan_limits {:?} {:?}\n", l.left, l.right);
+            if let Some(z) = m.zoom() {
+                let lv = z.level().map_or("unknown".into(), |l| l.to_string());
+                o += &format!("zoom_level {lv}\nzoom {:.4}\nzoom_moving {}\n", s.zoom.unwrap_or(f32::NAN), s.zoom_moving);
+            }
             for p in m.presets() {
-                o += &format!("preset {} {} {:.4} {:.4}\n", p.token, p.name, p.pan, p.tilt);
+                let z = p.zoom.map_or(String::new(), |z| format!(" zoom {z:.4}"));
+                o += &format!("preset {} {} {:.4} {:.4}{z}\n", p.token, p.name, p.pan, p.tilt);
             }
             Ok(o)
+        }
+        "zoom" => {
+            // `zoom LEVEL`: 1000 (whole wide view) .. 6000, as `device` counts.
+            let z = m.zoom().ok_or("zoom is off")?;
+            let l: u32 = rest.parse().map_err(|_| "usage: zoom LEVEL (1000..6000)")?;
+            if !(ptzd_motion::zoom::LEVEL_MIN..=ptzd_motion::zoom::LEVEL_MAX).contains(&l) {
+                return Err("LEVEL must be 1000..6000".into());
+            }
+            z.set_level(l).map(|_| String::new()).map_err(|e| e.to_string())
         }
         "sim-device-jog" => {
             // Mock only: `sim-device-jog pan|tilt POS DIR` (DIR 1 = down). Slowest speed class.

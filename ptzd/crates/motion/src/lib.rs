@@ -6,11 +6,13 @@ mod clock;
 mod config;
 mod core;
 mod store;
+pub mod zoom;
 #[cfg(test)]
 mod tests;
 
 pub use clock::{Clock, SystemClock};
 pub use config::{Fov, MotionConfig};
+pub use zoom::{fov_at, generic_of, level_of, Zoom, ZoomConfig};
 
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{channel, Sender};
@@ -123,6 +125,7 @@ pub struct Motion {
     cfg: Arc<MotionConfig>,
     store: Store,
     handle: Mutex<Option<JoinHandle<()>>>,
+    zoom: Option<Arc<Zoom>>,
 }
 
 impl Motion {
@@ -187,8 +190,23 @@ impl Motion {
             cfg,
             store,
             handle: Mutex::new(None),
+            zoom: None,
         };
         (motion, core)
+    }
+
+    /// Tele digital zoom (plan §6). Without it no zoom is advertised.
+    pub fn with_zoom(mut self, z: Arc<Zoom>) -> Self {
+        self.zoom = Some(z);
+        self
+    }
+
+    pub fn zoom(&self) -> Option<&Arc<Zoom>> {
+        self.zoom.as_ref()
+    }
+
+    fn zoom_or_err(&self) -> Result<&Arc<Zoom>, PtzError> {
+        self.zoom.as_ref().ok_or_else(|| PtzError::InvalidArg("no zoom".into()))
     }
 
     /// Homing (or a re-home) failed for good. ptzd exits non-zero so runit
@@ -215,6 +233,9 @@ impl Motion {
 
     /// STOP, wait idle, save position, write the clean marker, join worker (§7a).
     pub fn shutdown(&self) {
+        if let Some(z) = &self.zoom {
+            z.shutdown();
+        }
         {
             let mut i = self.shared.lock();
             i.closing = true;
@@ -340,9 +361,12 @@ impl PtzControl for Motion {
     fn relative_move(&self, lens: Lens, x: f32, y: f32, speed: Option<f32>) -> Result<(), PtzError> {
         check_unit("x", x)?;
         check_unit("y", y)?;
-        let fov = match lens {
-            Lens::Wide => self.cfg.wide,
-            Lens::Tele => self.cfg.tele,
+        // Frigate's offsets are in the frame it sees now, so the tele FOV is
+        // the one at the current zoom.
+        let fov = match (lens, &self.zoom) {
+            (Lens::Wide, _) => self.cfg.wide,
+            (Lens::Tele, Some(z)) => z.fov(self.cfg.wide, self.cfg.tele),
+            (Lens::Tele, None) => self.cfg.tele,
         };
         // Image angles only; core turns them into steps at issue time, because
         // the pan needed depends on the tilt the head then has.
@@ -382,6 +406,9 @@ impl PtzControl for Motion {
     }
 
     fn stop(&self) -> Result<(), PtzError> {
+        if let Some(z) = &self.zoom {
+            z.stop_continuous();
+        }
         self.shared.lock().last_cmd = self.clock.now();
         self.tx.send(Cmd::Stop).map_err(|_| PtzError::NotReady("worker stopped".into()))
     }
@@ -393,6 +420,8 @@ impl PtzControl for Motion {
             pan: to_generic(i.pos[0], r[0], self.cfg.pan_reversed),
             tilt: to_generic(i.pos[1], r[1], self.cfg.tilt_reversed),
             moving: i.moving || i.rehoming || (i.foreign && !i.hung),
+            zoom: self.zoom.as_ref().and_then(|z| z.generic()),
+            zoom_moving: self.zoom.as_ref().is_some_and(|z| z.moving()),
         }
     }
 
@@ -406,6 +435,7 @@ impl PtzControl for Motion {
                 name: p.name.clone(),
                 pan: to_generic(p.pan, r[0], self.cfg.pan_reversed),
                 tilt: to_generic(p.tilt, r[1], self.cfg.tilt_reversed),
+                zoom: p.zoom.map(|l| generic_of(l) as f32),
             })
             .collect()
     }
@@ -419,7 +449,11 @@ impl PtzControl for Motion {
             .find(|p| p.token == token)
             .cloned()
             .ok_or_else(|| PtzError::NoSuchPreset(token.to_string()))?;
-        self.accept(Kind::Steps { pan: p.pan, tilt: p.tilt }, self.cfg.fast_speed)
+        self.accept(Kind::Steps { pan: p.pan, tilt: p.tilt }, self.cfg.fast_speed)?;
+        if let (Some(z), Some(l)) = (&self.zoom, p.zoom) {
+            z.set_level(l)?;
+        }
+        Ok(())
     }
 
     fn set_preset(&self, name: Option<&str>, token: Option<&str>) -> Result<String, PtzError> {
@@ -427,6 +461,7 @@ impl PtzControl for Motion {
             return Err(PtzError::NotReady("homing not complete".into()));
         }
         let pos = self.fresh_pos();
+        let zoom = self.zoom.as_ref().and_then(|z| z.level());
         let mut i = self.shared.lock();
         let tok = match token {
             Some(t) if !t.is_empty() => t.to_string(),
@@ -439,6 +474,7 @@ impl PtzControl for Motion {
             Some(p) => {
                 p.pan = pos[0];
                 p.tilt = pos[1];
+                p.zoom = zoom;
                 if let Some(n) = name {
                     p.name = n.to_string();
                 }
@@ -448,6 +484,7 @@ impl PtzControl for Motion {
                 name: name.map(str::to_string).unwrap_or_else(|| format!("Preset {tok}")),
                 pan: pos[0],
                 tilt: pos[1],
+                zoom,
             }),
         }
         self.store.write_presets(&i.presets)?;
@@ -463,6 +500,28 @@ impl PtzControl for Motion {
         }
         self.store.write_presets(&i.presets)?;
         Ok(())
+    }
+
+    fn has_zoom(&self) -> bool {
+        self.zoom.is_some()
+    }
+
+    fn zoom_absolute(&self, z: f32) -> Result<(), PtzError> {
+        self.zoom_or_err()?.absolute(z)
+    }
+
+    fn zoom_relative(&self, dz: f32) -> Result<(), PtzError> {
+        self.zoom_or_err()?.relative(dz)
+    }
+
+    fn zoom_continuous(&self, v: f32, timeout: Option<Duration>) -> Result<(), PtzError> {
+        self.zoom_or_err()?.continuous(v, timeout, self.cfg.continuous_timeout)
+    }
+
+    fn zoom_stop(&self) {
+        if let Some(z) = &self.zoom {
+            z.stop_continuous();
+        }
     }
 }
 

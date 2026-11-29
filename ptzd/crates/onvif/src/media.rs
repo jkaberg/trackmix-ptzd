@@ -72,22 +72,35 @@ pub fn lens_arg(op: &Node) -> Result<Lens, Fault> {
 
 /// PTZConfiguration, shared by GetProfiles and the PTZ service.
 /// Element order follows tt:PTZConfiguration. Absolute space is advertised
-/// as generic position; no zoom spaces (plan §3, D2). `DefaultAbsolutePantTiltPositionSpace`
-/// keeps the ONVIF schema's own spelling.
-pub fn ptz_configuration(l: Lens) -> String {
+/// as generic position. `zoom` adds the zoom spaces and limits (tele with
+/// digital zoom, plan §6). `DefaultAbsolutePantTiltPositionSpace` keeps the
+/// ONVIF schema's own spelling.
+pub fn ptz_configuration(l: Lens, zoom: bool) -> String {
+    let z = |tag: &str, uri: &str| if zoom { format!("<tt:{tag}>{uri}</tt:{tag}>") } else { String::new() };
+    let limits = if zoom {
+        format!(
+            "<tt:ZoomLimits><tt:Range><tt:URI>{}</tt:URI><tt:XRange><tt:Min>0</tt:Min><tt:Max>1</tt:Max></tt:XRange></tt:Range></tt:ZoomLimits>",
+            crate::ptz::SPACE_ZOOM_ABS
+        )
+    } else {
+        String::new()
+    };
     format!(
         "<tt:PTZConfiguration token=\"{tok}\"><tt:Name>{n}</tt:Name><tt:UseCount>1</tt:UseCount>\
 <tt:NodeToken>{node}</tt:NodeToken>\
-<tt:DefaultAbsolutePantTiltPositionSpace>{abs}</tt:DefaultAbsolutePantTiltPositionSpace>\
-<tt:DefaultRelativePanTiltTranslationSpace>{rel}</tt:DefaultRelativePanTiltTranslationSpace>\
-<tt:DefaultContinuousPanTiltVelocitySpace>{cont}</tt:DefaultContinuousPanTiltVelocitySpace>\
-</tt:PTZConfiguration>",
+<tt:DefaultAbsolutePantTiltPositionSpace>{abs}</tt:DefaultAbsolutePantTiltPositionSpace>{zabs}\
+<tt:DefaultRelativePanTiltTranslationSpace>{rel}</tt:DefaultRelativePanTiltTranslationSpace>{zrel}\
+<tt:DefaultContinuousPanTiltVelocitySpace>{cont}</tt:DefaultContinuousPanTiltVelocitySpace>{zvel}\
+{limits}</tt:PTZConfiguration>",
         tok = ptz_config_token(l),
         n = ptz_config_token(l),
         node = PTZ_NODE_TOKEN,
         abs = crate::ptz::SPACE_ABS,
         rel = crate::ptz::SPACE_FOV,
-        cont = crate::ptz::SPACE_VEL
+        cont = crate::ptz::SPACE_VEL,
+        zabs = z("DefaultAbsoluteZoomPositionSpace", crate::ptz::SPACE_ZOOM_ABS),
+        zrel = z("DefaultRelativeZoomTranslationSpace", crate::ptz::SPACE_ZOOM_REL),
+        zvel = z("DefaultContinuousZoomVelocitySpace", crate::ptz::SPACE_ZOOM_VEL),
     )
 }
 
@@ -110,6 +123,6 @@ fn profile_xml(c: &Ctx, l: Lens, tag: &str) -> String {
         w = s.width,
         h = s.height,
         fps = s.fps,
-        ptz = ptz_configuration(l)
+        ptz = ptz_configuration(l, l == Lens::Tele && c.sh.ptz.has_zoom())
     )
 }
