@@ -134,7 +134,7 @@ Hard requirements (C):
 
 Frigate config: `host` and `port: 8899`, the camera's own Reolink account,
 `tls_insecure: true`, `profile: wide` or `tele`, `zooming: disabled` on wide
-or `relative` on tele (docs/zoom.md §5),
+or `absolute` on tele (docs/zoom.md §5),
 `return_preset` naming a ptzd preset, and autotracking on **one** camera only (§6).
 
 ## 4. Architecture

@@ -1,7 +1,7 @@
 # ptzd zoom: the tele stream's digital zoom
 
 ptzd zooms the tele stream itself and offers zoom over ONVIF on the `tele`
-profile. Frigate can then autotrack with `zooming: relative` on the tele
+profile. Frigate can then autotrack with `zooming: absolute` on the tele
 stream. ptzd sends the same internal messages that Reolink's `device` uses.
 It does not go through the Reolink HTTP API, needs no login and writes no
 flash during live zoom.
@@ -125,8 +125,35 @@ keeps the state.
 Frigate (0.18.3, C) offers zoom when the PTZConfiguration has zoom spaces.
 `zooming: relative` needs a `TranslationGenericSpace` zoom URI and reads the
 zoom level from `Position.Zoom`. Its pan/tilt and zoom go in one
-RelativeMove. A missing `MoveStatus.Zoom` would count as IDLE, so ptzd always
-sends it.
+RelativeMove. `zooming: absolute` zooms in a separate AbsoluteMove after the
+pan/tilt move is idle, in fixed steps of 1/20 of the range in and 1/10 out,
+never on the first move of a track. A missing `MoveStatus.Zoom` would count
+as IDLE, so ptzd always sends it.
+
+**Use `zooming: absolute`.** Relative zoom over-zooms, because Frigate 0.18.3
+does not use one meaning for the value it sends (C, `autotrack.py`, M, walk
+test 2026-11-29):
+
+- Mid-track zoom in and out (`_get_zoom_amount` after the first move) sends
+  `1 - |change|`: a subject just below the target size gives +0.966 for a
+  wanted change of about +0.06. Frigate's own prediction
+  (`zoom_change = (1 - abs(zoom))`) reads it the same way.
+- The first zoom of a track sends the change itself: a small subject gives
+  +0.157 for a wanted change of about +0.14.
+
+| Move (walk test) | Wanted | Sent | `1 - \|v\|` |
+|---|---|---|---|
+| mid-track zoom in | +0.063 | +0.966 | +0.034 |
+| mid-track zoom out | -0.640 | -0.338 | -0.662 |
+| first zoom in | +0.137 | +0.157 | +0.843 |
+
+"Wanted" is the step, in ptzd's generic units, that brings the subject to
+Frigate's own target size (`max_target_box`, `zoom_factor` 0.3). ptzd reads
+a relative zoom as the ONVIF change itself, so the mid-track +0.966 went to
+level 5645 (5.6x) and the subject left the frame, twice in one walk. Reading
+`1 - |v|` instead would make every first zoom-in at least 4.3x. Neither
+reading fits both, so ptzd keeps the ONVIF meaning and Frigate uses absolute
+mode. Frigate's docs advise absolute mode when relative zoom misbehaves.
 
 Autotracking with zoom has to run on the **tele stream**: Frigate zooms to
 keep the subject at a target size in the image it detects on. Tracking on the
@@ -168,7 +195,7 @@ cameras:
       autotracking:
         enabled: true
         calibrate_on_startup: false   # true for one start, see below
-        zooming: relative
+        zooming: absolute
         track: [person, car]
         return_preset: home
         timeout: 10
@@ -233,9 +260,12 @@ Verified:
 
 Open (U):
 
-- Live autotracking with zoom: walk the driveway, watch the tele stream zoom
-  in on the subject and return to `home` at 1000 after `timeout`; drive a
-  car in and check that a plate is read.
+- Live autotracking with `zooming: absolute`: walk the driveway, watch the
+  tele stream zoom in step by step, keep the subject in frame, and return to
+  `home` at 1000 after `timeout`; drive a car in and check that a plate is
+  read. The first walk (relative mode) verified pan/tilt tracking on the tele
+  stream (4 tracks, moves idle in 0.6-0.7 s, each return home at 1000) and
+  showed the over-zoom above.
 - Boot: after a reboot `device` restores the synced level, and ptzd reads the
   same one. Test: zoom, wait 45 s, reboot, then `ctl status`.
 - A Reolink preset at the level ptzd last synced changes the picture only
