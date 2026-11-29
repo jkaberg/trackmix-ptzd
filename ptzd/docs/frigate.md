@@ -95,6 +95,27 @@ check it as in [settle_secs on another setup](#settle_secs-on-another-setup).
 | `settle_secs = 0.40` (default) | ptzd reports the head as moving until Frigate's detect frames stop showing the move. Frigate treats every frame after IDLE as still: a moving one read as still makes it overshoot and swing back and forth. Here the last frame shifted by more than 1 px arrives 0.30 s after the motors stop at worst, and Frigate needs about 65 ms more to dequeue it |
 | `zooming: disabled` | Zoom changes only the tele stream, so the tracked wide image never changes size. Tracking with zoom runs on the tele stream: [zoom.md](zoom.md) §5 |
 
+## Tracking with zoom
+
+The config above tracks on the wide lens, without zoom. To track with zoom,
+move autotracking to a second camera on the tele lens; one head allows one
+tracker. Full config, measurements and open items: [zoom.md](zoom.md) §5.
+
+- Wide camera: as above, with `autotracking.enabled: false`. It keeps
+  recording the overview and alerting.
+- Tele camera: detect on the raw `/tele_sub` tap with the same input and
+  output args as above, record from `/tele_main.ts`, and use `profile: tele`
+  and `zooming: relative`. With `type: lpr` it also reads plates from the
+  detect frames, which get larger as it zooms onto a car.
+- Home preset at zoom 1000: `ptzd ctl zoom 1000`, then
+  `ptzd ctl preset set home`. Level 1000 is the whole wide view, so the tele
+  camera idles on the overview, zones and masks from the wide camera fit it,
+  and `return_preset` zooms back out.
+- Calibrate the tele camera once (below). Zoom time comes out close to 0
+  (digital zoom, no motor); min and max zoom are 0 and 1.
+- Both cameras record. If review is off on the tele camera to avoid double
+  alerts, its footage follows the motion retention, not the alert retention.
+
 ## Calibration
 
 Start Frigate once with `calibrate_on_startup: true`; it writes
