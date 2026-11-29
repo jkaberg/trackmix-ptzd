@@ -130,15 +130,23 @@ sends it.
 
 Autotracking with zoom has to run on the **tele stream**: Frigate zooms to
 keep the subject at a target size in the image it detects on. Tracking on the
-wide stream would zoom with no feedback. One head means one tracker: switch
-wide autotracking off.
+wide stream would zoom with no feedback. One head means one tracker: the wide
+camera keeps its ONVIF block for the UI but autotracking off.
+
+Two cameras, one per lens: the wide one records and alerts as before; the
+tele one tracks with zoom, records the tele main and reads plates. It
+detects on the raw `tele_sub` tap for the same low delay as wide tracking.
 
 ```yaml
 cameras:
-  trackmix_zoom:          # detect and track only
+  trackmix_tele:
+    type: lpr               # dedicated LPR on the detect frames
     ffmpeg:
       hwaccel_args: [-hwaccel, none]
       inputs:
+        - path: rtsp://127.0.0.1:8554/trackmix_tele   # go2rtc: /tele_main.ts
+          input_args: preset-rtsp-restream
+          roles: [record]
         - path: http://{FRIGATE_REOLINK_USER}:{FRIGATE_REOLINK_PASSWORD}@CAMERA:8557/tele_sub
           input_args: [...]   # same raw-tap detect args as in frigate.md
           roles: [detect]
@@ -148,8 +156,8 @@ cameras:
       width: 896
       height: 512
       fps: 10
-    record:
-      enabled: false
+    objects:
+      track: [person, car]  # no license_plate: keeps dedicated LPR on
     onvif:
       host: CAMERA
       port: 8899
@@ -165,6 +173,10 @@ cameras:
         return_preset: home
         timeout: 10
         movement_weights: 0.0, 1.0, 0.1737, 0.5300, 0.3639, 0.0120
+  trackmix:                 # wide: as in frigate.md, with
+    onvif:
+      autotracking:
+        enabled: false
 ```
 
 - **Home preset:** park the head, `ptzd ctl zoom 1000`, then
@@ -178,10 +190,14 @@ cameras:
   pan/tilt-and-zoom move minus a zoom-only move. Both end on ptzd's settle,
   so the time is close to 0, which fits a digital zoom with no motor.
   Frigate's docs advise against editing the weights by hand.
-- **Recording and plates:** a camera on the tele main (`/tele_main.ts`, for
-  LPR or recording) shows the same zoom. It idles on the wide view and gets
-  bigger plates whenever tracking zooms onto a car. For a fixed plate view,
-  turn zoom tracking off and save `home` at the zoom that frames the plates.
+- **Plates:** dedicated LPR reads plates from the 896x512 detect frames, so
+  they are small at the home view and grow as tracking zooms onto a car
+  (U: read rate, walk test below). Detecting on the 1920x1080 tele main
+  would give sharper plate frames, but its HEVC decode on the GPU held a
+  frame (frigate.md), which delays every tracking move. For a
+  fixed plate view instead, turn zoom tracking off and save `home` at the
+  zoom that frames the plates.
+- The tele recording and live view show the same zoom as the tracker.
 - `zoom: false` in ptzd.conf removes zoom from ONVIF altogether.
 
 ## 6. Config keys
@@ -218,7 +234,8 @@ Verified:
 Open (U):
 
 - Live autotracking with zoom: walk the driveway, watch the tele stream zoom
-  in on the subject and return to `home` at 1000 after `timeout`.
+  in on the subject and return to `home` at 1000 after `timeout`; drive a
+  car in and check that a plate is read.
 - Boot: after a reboot `device` restores the synced level, and ptzd reads the
   same one. Test: zoom, wait 45 s, reboot, then `ctl status`.
 - A Reolink preset at the level ptzd last synced changes the picture only
