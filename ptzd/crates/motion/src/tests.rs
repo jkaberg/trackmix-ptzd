@@ -232,8 +232,12 @@ impl MotorDev for Fake {
 struct FakeRl {
     lim: Mutex<PanLimits>,
     sm: Mutex<Vec<String>>,
+    app: Mutex<Vec<ptzd_core::AppPreset>>,
 }
 impl ReolinkState for FakeRl {
+    fn app_presets(&self) -> Vec<ptzd_core::AppPreset> {
+        self.app.lock().unwrap().clone()
+    }
     fn pan_limits(&self) -> PanLimits {
         *self.lim.lock().unwrap()
     }
@@ -1470,4 +1474,37 @@ fn presets_keep_zoom() {
     h.m.goto_preset("home").unwrap();
     h.settle();
     assert_eq!(dev.get().enc, 3000);
+}
+
+#[test]
+fn app_presets_listed_fresh_and_called() {
+    use ptzd_core::AppPreset;
+    let h = mk("app", true, [1353, 512]).homed();
+    let (z, dev) = zoom_at(h.clock.clone(), 1000);
+    let mut h = H { m: h.m.with_zoom(z.clone()), ..h };
+    let ap = |id, name: &str, pan, zoom| AppPreset { id, name: name.into(), pan, tilt: 600, zoom };
+    // Saved in the app after ptzd started: listed without a restart.
+    *h.rl.app.lock().unwrap() = vec![ap(1, "Garasje", 1700, Some(2668)), ap(2, "HOME", 900, None)];
+    let p = h.m.presets();
+    let toks: Vec<_> = p.iter().map(|p| p.token.as_str()).collect();
+    // "HOME" is hidden by ptzd's own "home" (Frigate lower-cases names).
+    assert_eq!(toks, ["home", "app1"]);
+    assert_eq!(p[1].name, "Garasje");
+    assert!((p[1].zoom.unwrap() - generic_of(2668) as f32).abs() < 1e-6);
+    h.m.goto_preset("app1").unwrap();
+    h.settle();
+    assert_eq!(h.dev.pos(), [1700, 600]);
+    assert_eq!(dev.get().enc, 2668);
+    // Outside the app pan limits: the nearest allowed point.
+    *h.rl.lim.lock().unwrap() = PanLimits { left: Some(1000), right: Some(1600) };
+    h.m.goto_preset("app1").unwrap();
+    h.settle();
+    assert_eq!(h.dev.pos(), [1600, 600]);
+    // ptzd never writes the app's store.
+    assert!(matches!(h.m.remove_preset("app1"), Err(PtzError::InvalidArg(_))));
+    assert!(matches!(h.m.set_preset(None, Some("app1")), Err(PtzError::InvalidArg(_))));
+    // Deleted in the app: gone at once.
+    h.rl.app.lock().unwrap().clear();
+    assert!(matches!(h.m.goto_preset("app1"), Err(PtzError::NoSuchPreset(_))));
+    assert_eq!(h.m.presets().len(), 1);
 }

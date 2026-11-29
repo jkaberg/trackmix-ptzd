@@ -113,7 +113,8 @@ keeps the state.
 - **ContinuousMove** zooms at `zoom_speed` (0.4 generic/s at velocity 1),
   stopped by Stop, a timeout or the end of the range.
 - **Presets** store the level. A preset saved before zoom support has none
-  and leaves the zoom as it is.
+  and leaves the zoom as it is. Reolink app presets are listed too, with
+  their own level (`posN_d_z`), and ptzd drives the move itself (design.md §3).
 - **Tele only:** zoom spaces, `Position.Zoom` and `MoveStatus.Zoom` appear on
   the `tele` profile. A zoom on `wide` gets a Fault, and so Frigate's wide
   camera shows no zoom feature.

@@ -243,9 +243,15 @@ zoom (0x66938). U (T16): the units of z and d_z.
 - C: `/mnt/para/0_ptz.cfg` (`p_limit_l`, `p_limit_r`) and `/mnt/para/ai.cfg` are
   loaded with TinyXML `LoadFile` and no decryption (router 0x5614c, 0x90440,
   0x906b0, 0x57128); AES is used only for config export (0x2e440).
-- U: the exact XML layout (`head -c 400 /mnt/para/0_ptz.cfg`), and how far the
-  file lags the live state (router caches and writes on Set). Read these files,
-  never write them.
+- M (2026-11-29): `0_ptz.cfg` is one `<channel .../>` element under
+  `<ptz_config_t>`, everything as attributes, UTF-8. App preset slot N (0..127):
+  `nN` name, `bvalN` 1 = saved, `posN_x`/`posN_y` raw steps (as GET_POS),
+  `posN_z` 0 (no optical zoom), `posN_d_z` zoom level; thumbnail
+  `/mnt/para/img/preset_N.jpg`. The app saves presets past the pan limits
+  (seen: pan 1747 with `p_limit_r` 1674).
+- U: how far the file lags the live state (router caches and writes on Set;
+  seen once: thumbnail at 09:31:11, cfg at 09:32:15). Test: save a preset,
+  `ls -le` both every 5 s. Read these files, never write them.
 
 ## 8. Web API as ptzd uses it
 

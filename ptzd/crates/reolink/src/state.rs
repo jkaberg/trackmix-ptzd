@@ -7,7 +7,7 @@
 
 use crate::api::{ApiError, ApiSession, LoginOk};
 use crate::cfg::{self, CfgMap};
-use ptzd_core::{PanLimits, ReolinkState, SelfMovers};
+use ptzd_core::{AppPreset, PanLimits, ReolinkState, SelfMovers};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
@@ -315,6 +315,17 @@ fn read_file(p: &PathBuf) -> Result<Option<String>, std::io::Error> {
 }
 
 impl ReolinkState for Reolink {
+    fn app_presets(&self) -> Vec<AppPreset> {
+        match read_file(&self.cfg.ptz_cfg) {
+            Ok(Some(t)) => cfg::app_presets_from_map(&CfgMap::parse(&t)),
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                log::warn!("reolink: {}: {e}, no app presets", self.cfg.ptz_cfg.display());
+                Vec::new()
+            }
+        }
+    }
+
     fn pan_limits(&self) -> PanLimits {
         let st = lock(&self.state);
         match &st.api {

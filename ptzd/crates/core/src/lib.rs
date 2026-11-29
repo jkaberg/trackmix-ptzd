@@ -233,4 +233,21 @@ pub struct SelfMovers {
 pub trait ReolinkState: Send + Sync {
     fn pan_limits(&self) -> PanLimits;
     fn self_movers(&self) -> SelfMovers;
+    /// Presets saved in the Reolink app, read fresh on every call.
+    fn app_presets(&self) -> Vec<AppPreset> {
+        Vec::new()
+    }
+}
+
+/// A preset in `device`'s own store (`0_ptz.cfg`), saved by the Reolink app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppPreset {
+    /// Reolink's slot, 0..128.
+    pub id: u32,
+    pub name: String,
+    /// Raw driver steps, as ptzd's own presets.
+    pub pan: u32,
+    pub tilt: u32,
+    /// Zoom level 1000..6000; None = not stored.
+    pub zoom: Option<u32>,
 }

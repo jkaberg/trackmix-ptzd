@@ -116,6 +116,17 @@ tracker. Full config, measurements and open items: [zoom.md](zoom.md) §5.
 - Both cameras record. If review is off on the tele camera to avoid double
   alerts, its footage follows the motion retention, not the alert retention.
 
+## Presets
+
+Frigate lists ptzd's own presets (`ptzd ctl preset set NAME`) and the ones
+saved in the Reolink app, and calls them as `preset_<name>` with the name
+lower-cased. ptzd reads the app presets from `/mnt/para/0_ptz.cfg` on every
+request, but Frigate asks for the list only when it starts: restart Frigate
+after adding or renaming one in the app. ptzd drives an app preset itself,
+with its zoom, inside the app pan limits; a preset saved past a limit stops
+at the limit (logged). App presets are changed only in the app. A ptzd preset
+hides an app preset with the same name.
+
 ## Calibration
 
 Start Frigate once with `calibrate_on_startup: true`; it writes

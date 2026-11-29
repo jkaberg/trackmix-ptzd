@@ -428,7 +428,8 @@ impl PtzControl for Motion {
     fn presets(&self) -> Vec<Preset> {
         let i = self.shared.lock();
         let r = usable(i.range_hw, self.reolink.pan_limits(), self.cfg.pan_left_is_low).unwrap_or(i.range_hw);
-        i.presets
+        let mut v: Vec<Preset> = i
+            .presets
             .iter()
             .map(|p| Preset {
                 token: p.token.clone(),
@@ -437,7 +438,24 @@ impl PtzControl for Motion {
                 tilt: to_generic(p.tilt, r[1], self.cfg.tilt_reversed),
                 zoom: p.zoom.map(|l| generic_of(l) as f32),
             })
-            .collect()
+            .collect();
+        drop(i);
+        // Reolink app presets follow ptzd's own; Frigate keys presets by
+        // lower-cased name, so an app preset named like a ptzd one is hidden.
+        for a in self.reolink.app_presets() {
+            if v.iter().any(|p| p.name.to_lowercase() == a.name.to_lowercase()) {
+                log::debug!("app preset {} ({}) hidden by a ptzd preset of that name", a.id, a.name);
+                continue;
+            }
+            v.push(Preset {
+                token: app_token(a.id),
+                name: a.name,
+                pan: to_generic(a.pan, r[0], self.cfg.pan_reversed),
+                tilt: to_generic(a.tilt, r[1], self.cfg.tilt_reversed),
+                zoom: a.zoom.map(|l| generic_of(l) as f32),
+            });
+        }
+        v
     }
 
     fn goto_preset(&self, token: &str) -> Result<(), PtzError> {
@@ -447,16 +465,30 @@ impl PtzControl for Motion {
             .presets
             .iter()
             .find(|p| p.token == token)
-            .cloned()
+            .map(|p| (p.pan, p.tilt, p.zoom, p.name.clone()))
+            .or_else(|| self.app_preset(token).map(|a| (a.pan, a.tilt, a.zoom, a.name)))
             .ok_or_else(|| PtzError::NoSuchPreset(token.to_string()))?;
-        self.accept(Kind::Steps { pan: p.pan, tilt: p.tilt }, self.cfg.fast_speed)?;
-        if let (Some(z), Some(l)) = (&self.zoom, p.zoom) {
+        let (pan, tilt, zoom, name) = p;
+        let r = usable(self.shared.lock().range_hw, self.reolink.pan_limits(), self.cfg.pan_left_is_low);
+        if let Ok(r) = r {
+            if pan < r[0].0 || pan > r[0].1 || tilt < r[1].0 || tilt > r[1].1 {
+                log::warn!(
+                    "preset {name}: {pan},{tilt} outside the usable range {:?} (app pan limits), going to the nearest point",
+                    r
+                );
+            }
+        }
+        self.accept(Kind::Steps { pan, tilt }, self.cfg.fast_speed)?;
+        if let (Some(z), Some(l)) = (&self.zoom, zoom) {
             z.set_level(l)?;
         }
         Ok(())
     }
 
     fn set_preset(&self, name: Option<&str>, token: Option<&str>) -> Result<String, PtzError> {
+        if let Some(t) = token {
+            self.not_app_preset(t)?;
+        }
         if !self.shared.lock().homed {
             return Err(PtzError::NotReady("homing not complete".into()));
         }
@@ -492,6 +524,7 @@ impl PtzControl for Motion {
     }
 
     fn remove_preset(&self, token: &str) -> Result<(), PtzError> {
+        self.not_app_preset(token)?;
         let mut i = self.shared.lock();
         let n = i.presets.len();
         i.presets.retain(|p| p.token != token);
@@ -533,6 +566,31 @@ impl Drop for Motion {
             self.shared.abort.store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = self.tx.send(Cmd::Shutdown);
             let _ = h.join();
+        }
+    }
+}
+
+/// ONVIF token of Reolink app preset slot `id`.
+fn app_token(id: u32) -> String {
+    format!("app{id}")
+}
+
+impl Motion {
+    /// The app preset behind `token`, read fresh from `device`'s store,
+    /// unless a ptzd preset already uses that token.
+    fn app_preset(&self, token: &str) -> Option<ptzd_core::AppPreset> {
+        let id: u32 = token.strip_prefix("app")?.parse().ok()?;
+        self.reolink.app_presets().into_iter().find(|a| a.id == id)
+    }
+
+    /// App presets belong to the Reolink app: ptzd never writes `device`'s store.
+    fn not_app_preset(&self, token: &str) -> Result<(), PtzError> {
+        if self.shared.lock().presets.iter().any(|p| p.token == token) {
+            return Ok(());
+        }
+        match self.app_preset(token) {
+            Some(a) => Err(PtzError::InvalidArg(format!("preset {} is a Reolink app preset; change it in the app", a.name))),
+            None => Ok(()),
         }
     }
 }

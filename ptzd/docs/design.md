@@ -11,7 +11,7 @@ that settles it.
 
 ## 1. Status
 
-- Installed over SSH as `/usr/sbin/ptzd` (sha256 `7100f42d...`, built from this
+- Installed over SSH as `/usr/sbin/ptzd` (sha256 `49279bd1...`, built from this
   tree with the stream tap, docs/stream.md, and zoom, docs/zoom.md), started at boot by the image's hook (`S99_zz_ptzd`, runsv). Verified:
   Frigate PTZ control, Reolink app pan limits and presets, survives a reboot, no
   API session leak over 3 restarts. Whether the 5-minute `starting` failsafe has
@@ -106,8 +106,8 @@ C, Frigate source at tag v0.18.3 and onvif-zeep-async 4.0.4 (pinned 4.0.*).
 | GetServiceCapabilities | ptz | autotrack setup | gates autotracking | `MoveStatus="true"` |
 | GetNodes, GetNode | ptz | wizard | tolerated | one node |
 | GetStatus | ptz | init, then polled with no sleep (`onvif.py:999-1005`) | gates autotracking | MoveStatus (§4.3), `Position.PanTilt` in -1..1 |
-| GetPresets, GotoPreset | ptz | `preset_<name>`, `return_preset` | empty list | own store (§4.3) |
-| SetPreset, RemovePreset | ptz | never | | own store |
+| GetPresets, GotoPreset | ptz | `preset_<name>` (list read once, at Frigate start), `return_preset` | empty list | own store (§4.3), then the Reolink app presets, read fresh from `0_ptz.cfg` on every call |
+| SetPreset, RemovePreset | ptz | never | | own store; an app preset token gets a Fault (change it in the app) |
 | ContinuousMove | ptz | UI (+-0.5, no Timeout) | UI breaks | towards the soft limit at `mid_speed`, with a dead-man |
 | Stop | ptz | UI | logged | STOP ptzd's own motion only |
 | RelativeMove (FOV) | ptz | autotracker, click-to-centre | logged | §4.2 |

@@ -8,7 +8,7 @@
 //! The last occurrence of a key wins. Missing key = off / unset.
 //! Check on camera: `head -c 400 /mnt/para/0_ptz.cfg` (T-list: cfg layout).
 
-use ptzd_core::PanLimits;
+use ptzd_core::{AppPreset, PanLimits};
 use std::collections::HashMap;
 
 #[derive(Debug, Default, Clone)]
@@ -186,6 +186,23 @@ pub fn pan_limits_from_map(m: &CfgMap) -> PanLimits {
 /// Self-mover names found ON in 0_ptz.cfg: guard (`grdenable`), patrols
 /// (`cc%d_bval|bstart`), patterns (`tc%d_bval|bstart`). Meaning of bval vs
 /// bstart is UNPROVEN (valid/enabled vs running); either nonzero counts.
+/// Reolink app presets: slot N is `nN`, `bvalN` (1 = saved), `posN_x`,
+/// `posN_y` (raw steps) and `posN_d_z` (zoom level). Measured on the camera
+/// 2026-11-29; `posN_z` is the optical zoom the TrackMix lacks (always 0).
+pub fn app_presets_from_map(m: &CfgMap) -> Vec<AppPreset> {
+    (0..128u32)
+        .filter(|i| m.int(&format!("bval{i}")) == Some(1))
+        .filter_map(|i| {
+            let step = |k: String| m.int(&k).filter(|v| *v >= 0).and_then(|v| u32::try_from(v).ok());
+            let pan = step(format!("pos{i}_x"))?;
+            let tilt = step(format!("pos{i}_y"))?;
+            let zoom = step(format!("pos{i}_d_z")).filter(|z| (1000..=6000).contains(z));
+            let name = m.get(&format!("n{i}")).filter(|n| !n.is_empty()).map(str::to_string);
+            Some(AppPreset { id: i, name: name.unwrap_or_else(|| format!("pos{}", i + 1)), pan, tilt, zoom })
+        })
+        .collect()
+}
+
 pub fn ptz_movers(m: &CfgMap) -> Vec<String> {
     let mut v = Vec::new();
     if m.int("grdenable").is_some_and(|x| x != 0) {
@@ -264,5 +281,20 @@ mod tests {
         let _ = CfgMap::parse("\x00\x01 not xml <<<"); // must not panic
         let m = CfgMap::parse("");
         assert_eq!(pan_limits_from_map(&m), PanLimits::default());
+    }
+
+    #[test]
+    fn app_presets() {
+        let t = r#"<ptz_config_t>
+<channel n0="Oppkjørselen" bval0="1" pimg0="preset_0" pos0_x="665" pos0_y="546" pos0_z="0" pos0_d_z="2668" n1="Garasje" bval1="1" pos1_x="1747" pos1_y="212" pos1_z="0" pos1_d_z="0" n2="pos3" bval2="0" pos2_x="0" pos2_y="0" pos2_d_z="0" n3="" bval3="1" pos3_x="5" pos3_y="-1" pos3_d_z="1000" />
+</ptz_config_t>"#;
+        let v = app_presets_from_map(&CfgMap::parse(t));
+        assert_eq!(
+            v,
+            vec![
+                AppPreset { id: 0, name: "Oppkjørselen".into(), pan: 665, tilt: 546, zoom: Some(2668) },
+                AppPreset { id: 1, name: "Garasje".into(), pan: 1747, tilt: 212, zoom: None },
+            ]
+        );
     }
 }
