@@ -158,9 +158,10 @@ mode. Frigate's docs advise absolute mode when relative zoom misbehaves.
 
 **ptzd offers no relative zoom by default** (`zoom_relative = false`).
 Frigate 0.18.3 builds its RelativeMove template from GetStatus when it
-starts (`onvif.py:385`, also on `dev`), so the template carries the zoom
-position of that moment. In absolute mode it keeps that element, and every
-pan/tilt RelativeMove sends it as a relative zoom (C; M, walk 2026-11-29:
+starts (`onvif.py:385`), so the template carries the zoom position of that
+moment. In absolute mode it keeps that element, and every pan/tilt
+RelativeMove sends it as a relative zoom. Fixed on `dev` for absolute mode by
+frigate#24559, after 0.18.3; relative mode still seeds it (C; M, walk 2026-11-29:
 Frigate started at level 2668, generic 0.548, and each new track zoomed
 1000 to 2668, then 2668 to 6000). With relative zoom off ptzd advertises no
 relative zoom space, so Frigate has no `zoom-r`, and ignores a zoom next to
@@ -172,8 +173,9 @@ two pan-only moves from it left the level at 2668.
 it never runs and Frigate's `zoom_level` keeps the last tracked value. The
 first move of the next track then sends that value as an AbsoluteMove
 (`zoom = current_zoom_level`, sent once pan/tilt has refreshed the real
-level), so a track starts at the previous track's zoom. Only Frigate can fix
-this. Test: track, let it return home, start a new track, compare
+level), so a track starts at the previous track's zoom. Still on `dev`;
+the calibration code clears `motor_stopped` after its preset moves, the
+return path does not. Fix proposed in frigate#25118. Test: track, let it return home, start a new track, compare
 `Camera zoom level` before the first move with ptzd's level.
 
 Autotracking with zoom has to run on the **tele stream**: Frigate zooms to
