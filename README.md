@@ -18,8 +18,9 @@ No stock file is modified; the only metadata change is the owner and mode of
 the empty `/root` directory.
 
 > [!NOTE]
-> SSH and ptzd work on the camera, including Frigate autotracking (pan/tilt; zoom
-> is not usable). ptzd starts at boot. Status and on-camera tests
+> SSH and ptzd work on the camera, including Frigate autotracking: pan/tilt on
+> the wide stream, or pan/tilt and digital zoom on the tele stream
+> ([ptzd/docs/zoom.md](ptzd/docs/zoom.md)). ptzd starts at boot. Status and on-camera tests
 > T1 to T16: [ptzd/docs/design.md](ptzd/docs/design.md) §1 and §7.
 
 > [!WARNING]

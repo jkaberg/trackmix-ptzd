@@ -93,7 +93,7 @@ check it as in [settle_secs on another setup](#settle_secs-on-another-setup).
 | `framestep=2` in `output_args.detect` | Replaces Frigate's `fps=10` filter, which holds every frame until the next arrives: 40 ms sooner at the median |
 | `fps: 10` | Every second frame of the 20 fps sub stream. 20 fps reaches ffmpeg 20-50 ms sooner, but Frigate's detect loop needs about 65 ms a frame while the head moves, so it falls behind, and the detector does twice the work ([stream.md](stream.md) §4) |
 | `settle_secs = 0.40` (default) | ptzd reports the head as moving until Frigate's detect frames stop showing the move. Frigate treats every frame after IDLE as still: a moving one read as still makes it overshoot and swing back and forth. Here the last frame shifted by more than 1 px arrives 0.30 s after the motors stop at worst, and Frigate needs about 65 ms more to dequeue it |
-| `zooming: disabled` | Zoom moves only the tele lens, so the tracked image never changes size |
+| `zooming: disabled` | Zoom changes only the tele stream, so the tracked wide image never changes size. Tracking with zoom runs on the tele stream: [zoom.md](zoom.md) §5 |
 
 ## Calibration
 

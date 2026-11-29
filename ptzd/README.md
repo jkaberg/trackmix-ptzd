@@ -1,7 +1,8 @@
 # ptzd
 
-A static Rust daemon that serves ONVIF PTZ to Frigate 0.18.3 and drives the Reolink
-TrackMix pan/tilt motors through `/dev/lens_zfi`. Status: `docs/design.md` §1.
+A static Rust daemon that serves ONVIF PTZ to Frigate 0.18.3, drives the Reolink
+TrackMix pan/tilt motors through `/dev/lens_zfi` and the tele stream's digital
+zoom through `device`'s router socket. Status: `docs/design.md` §1.
 
 - `docs/design.md`: design, operation, on-camera tests T1 to T16, config keys,
   and what the finding ids in comments mean. "plan §N" in comments.
@@ -9,6 +10,8 @@ TrackMix pan/tilt motors through `/dev/lens_zfi`. Status: `docs/design.md` §1.
   ring format and the latency measurements behind it.
 - `docs/frigate.md`: Frigate config for autotracking and the streams, with the
   reason for each setting.
+- `docs/zoom.md`: the hybrid digital zoom (measured), the router messages,
+  how ptzd drives it, and Frigate autotracking with zoom.
 - `../research/ptzd-hardware.md`: driver and firmware facts, tagged C or U, with
   addresses. "hw doc" in comments, hazards H1 to H11.
 
@@ -17,8 +20,8 @@ TrackMix pan/tilt motors through `/dev/lens_zfi`. Status: `docs/design.md` §1.
 | path | what |
 |---|---|
 | `crates/core` | shared types and traits. Change signatures last |
-| `crates/hw` | `/dev/lens_zfi` (`LensZfiFd`), `Guarded` checks, `KernelSim` |
-| `crates/motion` | state machine, limits, presets, persistence |
+| `crates/hw` | `/dev/lens_zfi` (`LensZfiFd`), `Guarded` checks, `KernelSim`; `/dev/ROUT` zoom messages (`RouterZoom`, `SimZoom`) |
+| `crates/motion` | state machine, limits, presets, persistence, zoom state (`zoom.rs`) |
 | `crates/onvif` | HTTP, SOAP, WS-UsernameToken, device/media/ptz services |
 | `crates/reolink` | localhost Reolink API, login passthrough, self-movers, cfg files |
 | `crates/stream` | read-only encoder ring tap, raw or MPEG-TS over HTTP (`docs/stream.md`) |

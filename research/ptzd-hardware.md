@@ -276,7 +276,8 @@ camera, except where marked C.
   off. Confirm with T1 (`lsmod`).
 - C: the tele "zoom" is a lens switch plus digital crop
   (`support_digital_zoom="1"`, `ptz_digital_zoom_control`). Digital zoom divides
-  the tele field of view. U (T16): whether the live level can be read.
+  the tele field of view. The level can be read and set over `device`'s router
+  socket (M, T16); levels, messages and measurements: `ptzd/docs/zoom.md`.
 - The "2.7 to 13.5 mm, 1171 steps" numbers found in the AN41908 `.cfg` files
   belong to other products that share the firmware.
 - If the modules were ever present, C: zoom/focus go through `/dev/nvt_isp`

@@ -11,8 +11,8 @@ that settles it.
 
 ## 1. Status
 
-- Installed over SSH as `/usr/sbin/ptzd` (sha256 `13f23c14...`, built from this
-  tree with the stream tap, docs/stream.md), started at boot by the image's hook (`S99_zz_ptzd`, runsv). Verified:
+- Installed over SSH as `/usr/sbin/ptzd` (sha256 `7100f42d...`, built from this
+  tree with the stream tap, docs/stream.md, and zoom, docs/zoom.md), started at boot by the image's hook (`S99_zz_ptzd`, runsv). Verified:
   Frigate PTZ control, Reolink app pan limits and presets, survives a reboot, no
   API session leak over 3 restarts. Whether the 5-minute `starting` failsafe has
   ever fired is not known.
@@ -20,9 +20,12 @@ that settles it.
   boot unless `/mnt/para/ptzd/disabled` exists. Flashing it reverts to that
   build. Older images: 5433 carried `a3693b1f...` and
   started ptzd only with an `enabled` marker; 5434 was never released.
-- On-camera tests: 11 of 16 settled, T7 partly, T8, T13, T15, T16 open. Results
+- On-camera tests: 12 of 16 settled, T7 partly, T8, T13, T15 open. Results
   in §7.1. Built-in defaults (§10) match the measured values.
-- Frigate autotracking works as expected (Frigate 0.18.3, pan/tilt only).
+- Tele digital zoom over ONVIF (docs/zoom.md): built and tested on the
+  camera and against Frigate 0.18.3's controller; Frigate calibrated with
+  zoom. Live autotracking with zoom is not yet walk-tested.
+- Frigate autotracking works as expected (Frigate 0.18.3, pan/tilt on wide).
   Tracking covers the full range between the app pan limits without passing
   them and returns to the home preset after the track ends. Calibration
   (`calibrate_on_startup`) takes about 40 s; Frigate does not reset the option,
@@ -71,7 +74,10 @@ C: Novatek NA51055, Cortex-A9, kernel 4.19.91. Target
 
 ### 2.3 Zoom and focus
 
-C: no zoom or focus motor is in use (hw doc §9). ptzd advertises neither.
+C: no zoom or focus motor is in use (hw doc §9). Focus is not advertised.
+The tele stream's digital zoom (levels 1000 to 6000, a crop of the wide sensor
+below 2700 and of the tele sensor from there, M) is driven through `device`'s
+router socket and offered on the `tele` profile: docs/zoom.md.
 
 ## 3. What Frigate 0.18.3 needs
 
@@ -92,7 +98,7 @@ C, Frigate source at tag v0.18.3 and onvif-zeep-async 4.0.4 (pinned 4.0.*).
 | GetCapabilities | device | `update_xaddrs` (`client.py:486`) | **fatal** | Media and PTZ XAddrs; allowed without credentials |
 | GetServices | device | newer library only | | same XAddrs |
 | GetDeviceInformation | device | camera wizard | tolerated | static |
-| GetProfiles | media | `_init_onvif` | **fatal** | `wide` and `tele`, each with encoder and PTZ config, no zoom spaces |
+| GetProfiles | media | `_init_onvif` | **fatal** | `wide` and `tele`, each with encoder and PTZ config; zoom spaces on `tele` |
 | GetProfile | media | none | | one of the above |
 | GetVideoSources | media | `_init_onvif` | optional | one token per lens |
 | GetStreamUri | media | camera wizard | tolerated | `wide_rtsp` / `tele_rtsp` (U, placeholders) |
@@ -105,7 +111,7 @@ C, Frigate source at tag v0.18.3 and onvif-zeep-async 4.0.4 (pinned 4.0.*).
 | ContinuousMove | ptz | UI (+-0.5, no Timeout) | UI breaks | towards the soft limit at `mid_speed`, with a dead-man |
 | Stop | ptz | UI | logged | STOP ptzd's own motion only |
 | RelativeMove (FOV) | ptz | autotracker, click-to-centre | logged | §4.2 |
-| AbsoluteMove | ptz | zoom only | | pan/tilt works, zoom-only is a Fault |
+| AbsoluteMove | ptz | zoom (`zooming: absolute`), calibration | | pan/tilt and zoom; zoom on `wide` is a Fault |
 | Imaging | imaging | focus | optional | not advertised |
 
 Hard requirements (C):
@@ -114,7 +120,7 @@ Hard requirements (C):
   `/onvif/media_service` and `/onvif/ptz_service`.
 - `GetStatus` must always carry `Position.PanTilt` (dereferenced at
   `onvif.py:384-385`).
-- `Stop` arrives with `Zoom=true` (`onvif.py:550-557`); the zoom part is ignored.
+- `Stop` arrives with `Zoom=true` (`onvif.py:550-557`); it stops a continuous zoom.
 - PTZConfiguration needs `DefaultContinuousPanTiltVelocitySpace` and
   `DefaultRelativePanTiltTranslationSpace` (`onvif.py:214-222`).
 - Profiles are matched by token, then by name (`onvif.py:237-248`).
@@ -127,7 +133,8 @@ Hard requirements (C):
   `fast_speed` 48 (U, T5).
 
 Frigate config: `host` and `port: 8899`, the camera's own Reolink account,
-`tls_insecure: true`, `profile: wide` or `tele`, `zooming: disabled`,
+`tls_insecure: true`, `profile: wide` or `tele`, `zooming: disabled` on wide
+or `relative` on tele (docs/zoom.md §5),
 `return_preset` naming a ptzd preset, and autotracking on **one** camera only (§6).
 
 ## 4. Architecture
@@ -255,8 +262,8 @@ position" to silently clear the limit, and run T7.
 - Frigate's wide and tele cameras both point at ptzd, with `profile: wide` and
   `profile: tele`. The profile in RelativeMove selects the FOV.
 - Camera (T4): FOV 104 x 57.3 wide, 39.7 x 22.7 tele.
-- U (T16): digital zoom on tele divides its FOV (review W3). Keep it at 1x while
-  using tele PTZ.
+- M (T16): digital zoom divides the tele FOV; ptzd scales tele moves by the
+  live level (docs/zoom.md §4). Level 1000 shows the whole wide view.
 - One head means one tracker: `tracker_profile` names the profile allowed to send
   RelativeMove; the other one gets a Fault. Default: both allowed. Stop,
   ContinuousMove and presets work from both.
@@ -309,7 +316,8 @@ image does not ship one.
 | T7 | partly: with `device` running, the app stores limits fine |
 | T10 | settled |
 | T12 | app limits are raw steps: `GetPtzCurPos` Ppos equals GET_POS. `pan_left_is_low` (LimitLeft 666 < LimitRight 1674, MOVE_LEFT lowers steps). Both limits hold exactly for moves from Frigate |
-| T8, T13, T15, T16 | open |
+| T16 | settled: ptzd reads and sets the level over `/dev/ROUT`; scales measured (docs/zoom.md §1) |
+| T8, T13, T15 | open |
 
 Raw logs are not in this tree.
 
@@ -327,7 +335,7 @@ Turn it on and off:
   reboot loop caused by ptzd therefore alternates with a boot without it.
 - Config: `/mnt/para/ptzd/ptzd.conf` if present, else `/etc/ptzd/ptzd.conf`.
 - Control:
-  `ptzd ctl [--config PATH] stop|status|rehome|preset set NAME|preset rm NAME`.
+  `ptzd ctl [--config PATH] stop|status|rehome|zoom LEVEL|preset set NAME|preset rm NAME`.
   `rehome` answering OK means queued. With no daemon running, `ctl stop` opens the
   device and STOPs both axes, whoever moves them.
 - Shutdown: on SIGTERM/SIGINT ptzd stops its own motion and waits for idle. The
@@ -347,7 +355,8 @@ opt-level z, LTO, one codegen unit, panic abort, stripped; under 1.5 MB.
 
 - **D1: coexist with `device`** (§5). The app's limit setting needs `device` to
   read the live position. Residual risk: jogging from the app during tracking.
-- **D2: no digital zoom**, no zoom or focus advertised.
+- **D2: digital zoom on tele only**, through `device`'s router socket, not the
+  HTTP API (docs/zoom.md). No focus.
 - **D3: cover everything Frigate 0.18.3 uses** (§3), with the accounts already
   configured in the Reolink app.
 - **D4: the app's pan limits are ptzd's outer limits on every move**, read from the
@@ -416,12 +425,15 @@ errors. A missing file means all defaults (`ptzd/src/conf.rs` is authoritative).
 | `stream_auth`, `stream_max_clients` (per ring) | true, 4 | |
 | `stream_rings` (`name=key,...`; first also at `/`) | `sub=0x11,main=0x10,tele_main=0x1f,tele_sub=0x20` | docs/stream.md §2 |
 | `stream_poll_us` | 5000 | docs/stream.md §3 |
+| `zoom`, `router_socket` | true, /dev/ROUT | docs/zoom.md §6 |
+| `zoom_tele_level`, `zoom_settle_secs` | 2700, 1.25 | docs/zoom.md §1 |
+| `zoom_poll_secs`, `zoom_sync_secs`, `zoom_speed` | 5, 10, 0.4 | docs/zoom.md §4 |
 | `mock_*` | only with `--mock` | |
 
 ## 11. Known limits
 
-- Frigate autotracking cannot use zoom on the TrackMix: zoom moves only the tele
-  lens, tracking runs on the fixed wide lens. Set `zooming: disabled`.
+- Frigate autotracking with zoom works only on the tele stream; on wide set
+  `zooming: disabled`. Open zoom items: docs/zoom.md §7.
 - At the pan limits the subject cannot be centred horizontally, by design; the
   tilt still centres it vertically.
 
@@ -452,7 +464,7 @@ except bare `B1` (plan review) and `W1` in `ptzd/runit/run` (review 2).
 |---|---|---|
 | review B1 | SET_POS during a move keeps the old direction and can run into the stop | SET_POS only at idle |
 | review B2 | a zeroed AUTOTEST buffer homes nothing | `[motor,0,0,0,0]`, check rc, require calibrated |
-| review W3 | tele digital zoom changes the FOV | keep 1x; T16 |
+| review W3 | tele digital zoom changes the FOV | tele FOV scaled by the live level (docs/zoom.md §4) |
 | review W4 | STOP has no ramp and may lose steps | moves end at target; T10; re-home |
 | W1 | homing while `device` still moves | wait for idle, retry EBUSY |
 | W2 | a clean marker reused after a later crash | deleted as soon as it is read |
